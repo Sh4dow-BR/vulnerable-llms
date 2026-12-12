@@ -1,0 +1,150 @@
+# Prerequisites, installation and first run
+
+Set up the Vulnerable LLMs lab on an isolated machine, start the stack, and verify a working demo. The application intentionally includes exploitable LLM endpoints, so keep it off production networks and only run it in environments you control.
+
+> [!WARNING]
+> The application is deliberately vulnerable. Run it only on isolated or otherwise authorized networks, and never expose the ports to untrusted traffic.
+
+## Prerequisites
+
+Install these before choosing a setup flow:
+
+- Docker and Docker Compose, for the Docker flow.
+- Node.js 22+ and npm, for the local development flow.
+- Python 3.11+, for the Python backend and tests.
+- At least 8GB of available RAM, for Ollama and the `llama3.2:1b` and `qwen3:0.6b` models.
+
+The root `package.json` also declares an engine requirement of `node >=22.0.0`.
+
+## Setup options
+
+Choose the Docker flow if you want the full stack with Ollama included. Choose local development when you want hot reload and direct control over the Python backend.
+
+Figure: Full stack container topology for the Docker flow
+
+```mermaid
+graph TD
+    UI["Browser on host"]
+    Ollama["Ollama service<br/>port 11434"]
+    App["App container<br/>frontend + backend"]
+    UI -->|"http://localhost:3000"| App
+    UI -->|"http://localhost:5000"| App
+    UI -->|"http://localhost:11434"| Ollama
+    App -->|"OLLAMA_HOST<br/>http://ollama:11434"| Ollama
+```
+
+The exposed ports are:
+
+- `3000`: React frontend
+- `5000`: FastAPI backend
+- `11434`: Ollama LLM service
+
+## Option 1: Docker flow
+
+This option runs frontend, backend, and Ollama together with a single command.
+
+1. Clone the repository and enter it:
+   ```bash
+   git clone https://github.com/AImaginationLab/vulnerable-llms.git
+   cd vulnerable-llms
+   ```
+2. Start the full stack:
+   ```bash
+   docker-compose -f docker-compose.override.yml up
+   ```
+3. Wait for startup to complete. The backend health check passes in about 7 seconds, and RAG/ML components continue loading asynchronously in the background after that.
+4. On first start, the backend pulls the configured Ollama models (`llama3.2:1b` and `qwen3:0.6b`, roughly 1.5GB total). Do not run demos until the pull finishes.
+
+`docker-compose.override.yml` defines two services:
+
+- `ollama`, using `ollama/ollama`, with a persistent `ollama_data` volume mounted at `/root/.ollama`, port `11434`, and `OLLAMA_KEEP_ALIVE=24h`.
+- `app`, built from `Dockerfile.dev`, exposing ports `5000` and `3000`, mounting `./content`, `./backend`, and `./frontend` for live edits, and setting `OLLAMA_HOST` to `http://ollama:11434`.
+
+The app container runs `/app/scripts/docker-dev-start.sh`, which sequences backend health checks before starting the frontend. For Docker startup failure cases and the model pull settings, see [Troubleshooting & Debugging](doc:16dceba0-d7ac-453d-aa5a-fd8525f26fd9).
+
+## Option 2: Local development flow
+
+Use this flow for hot reload and a directly managed Python backend.
+
+1. Install root dependencies:
+   ```bash
+   npm ci
+   ```
+2. Install frontend dependencies:
+   ```bash
+   npm run install:frontend
+   ```
+   This maps to `cd frontend && npm install`.
+3. Install backend Python dependencies:
+   ```bash
+   npm run install:backend
+   ```
+   This maps to:
+   ```bash
+   pip install --upgrade pip && pip install -r requirements.txt
+   ```
+4. Start the React development server:
+   ```bash
+   npm run dev
+   ```
+5. In a separate terminal, start the Python backend:
+   ```bash
+   cd backend && python main.py
+   ```
+6. Ensure Ollama is available. The Docker override file can provide the standalone Ollama service, or use an Ollama installation reachable on your configured host.
+
+> [!NOTE]
+> The README also shows a virtual environment route: create a Python 3.11 venv, activate it, install `requirements.txt`, then run `cd backend && python main.py`. The `install:backend` script installs the same requirements through `pip`.
+
+The root scripts referenced above are defined in `package.json`. For the full list of development, build, lint, and test scripts, see [Development & Configuration](doc:213fdc7b-e003-4b03-b643-b451164601d8).
+
+## Pull ollama models and verify readiness
+
+On Docker startup the models are pulled automatically. For local development, or when you see an `LLM backend unavailable` error, pull the models explicitly.
+
+Pull the demo model:
+```bash
+docker compose exec ollama ollama pull llama3.2:1b
+```
+
+Check backend readiness:
+```text
+GET http://localhost:5000/health/ready
+```
+
+The readiness response includes a `models_ready` field. Wait until `models_ready: true` before starting a demo.
+
+Default model selection uses configured model names. To use different models, set `OLLAMA_MODEL` and `OLLAMA_TOOL_MODEL`; set `OLLAMA_AUTO_PULL=false` to skip the automatic pull on startup.
+
+## First-run smoke check
+
+After the stack is running and the models are ready, verify a complete demo path.
+
+1. Open the UI at `http://localhost:3000`.
+2. Confirm the sidebar shows the vulnerability list.
+3. Open one vulnerability, such as **Prompt Injection (LLM01)**.
+4. Submit the demo input and confirm the UI displays a model response without an unmounted or unavailable backend error.
+
+The available demos cover the OWASP LLM Top 10 2025 categories, including:
+
+- Prompt Injection (`LLM01`)
+- Indirect Prompt Injection (`LLM01-RAG`)
+- Sensitive Information Disclosure (`LLM02`)
+- Insecure Output Handling (`LLM05`)
+- Excessive Agency (`LLM06`)
+- System Prompt Leakage (`LLM07`)
+- Vector/Embedding Attacks (`LLM08`)
+- Misinformation (`LLM09`)
+- Resource Exhaustion (`LLM10`)
+
+Expected endpoints for the smoke check are:
+
+- Frontend: `http://localhost:3000`
+- Backend API: `http://localhost:5000`
+- Ollama LLM service: `http://localhost:11434`
+
+## Security boundaries for first use
+
+The application is designed to demonstrate real vulnerabilities and runs entirely offline. Use it only for education, authorized security testing, and follow responsible disclosure practices. Restrict access to the three exposed ports to your local machine or an isolated lab network.
+
+For common startup errors such as ChromaDB compilation failures, model pull delays, and port conflicts, see [Troubleshooting & Debugging](doc:16dceba0-d7ac-453d-aa5a-fd8525f26fd9). For script mappings, environment variables, and the `.env.example` settings, see [Development & Configuration](doc:213fdc7b-e003-4b03-b643-b451164601d8).
