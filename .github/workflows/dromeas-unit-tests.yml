@@ -1,0 +1,41 @@
+# Managed by Dromeas — runs this project's own unit tests and reports the
+# result back to Dromeas. Edit the test command freely; Dromeas reads whatever
+# report lands in .dromeas-test-report/.
+name: Dromeas Unit Tests
+
+on:
+  pull_request:
+  push:
+    branches: ['main']
+    tags: ['*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    name: dromeas-unit-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Prepare report directory
+        run: mkdir -p .dromeas-test-report
+      - name: Install dependencies
+        run: |
+          npm ci || npm install
+      - name: Run unit tests
+        run: npm test
+
+      - name: Upload Dromeas report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dromeas-unit-tests
+          path: .dromeas-test-report
+          if-no-files-found: warn
+          retention-days: 14
