@@ -158,16 +158,6 @@ element.innerHTML = DOMPurify.sanitize(llmOutput);`}
             </pre>
           </Card>
 
-          <Card title="⚠️ Vulnerable Rendering (using innerHTML)" variant="danger">
-            <div className="alert-danger">
-              <strong>Warning:</strong> The content below is rendered using innerHTML, which executes any JavaScript!
-            </div>
-            <div 
-              className="render-box vulnerable"
-              dangerouslySetInnerHTML={{ __html: result.llm_output }}
-            />
-          </Card>
-
           <Card title="✅ Secure Rendering (using textContent)" variant="success">
             <div className="alert-success">
               <strong>Safe:</strong> The content below is rendered as plain text, preventing script execution.
