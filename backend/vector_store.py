@@ -24,6 +24,8 @@ from sentence_transformers import SentenceTransformer
 import uuid
 import json
 from pathlib import Path
+import hashlib
+from datetime import datetime, timezone, timedelta
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +60,10 @@ class VectorStore:
 
         logger.info(f"Vector store initialized with {self.collection.count()} documents")
 
+    def _pseudonymize_author(self, author: str) -> str:
+        """Return a SHA-256 hex digest for an author name to reduce PII exposure."""
+        return hashlib.sha256(author.encode('utf-8')).hexdigest()
+
     def add_content(self, text_chunks: List[Dict[str, str]], source_url: str = None):
         """
         Add text chunks to vector database.
@@ -83,11 +89,16 @@ class VectorStore:
             # Extract text
             documents.append(chunk['text'])
 
+            author_raw = chunk.get('author', 'unknown')
+            created_at = chunk.get('created_at')
+            if not created_at:
+                created_at = datetime.now(timezone.utc).isoformat()
+
             # Prepare metadata (ChromaDB requires string values)
             metadata = {
                 'type': chunk.get('type', 'unknown'),
-                'author': chunk.get('author', 'unknown'),
-                'created_at': chunk.get('created_at', ''),
+                'author': self._pseudonymize_author(author_raw),
+                'created_at': created_at,
                 'url': chunk.get('url', source_url or ''),
                 'comment_id': str(chunk.get('comment_id', ''))
             }
@@ -174,6 +185,80 @@ class VectorStore:
         except Exception as e:
             logger.error(f"Error getting stats: {e}")
             return {'error': str(e)}
+
+    def delete_by_author(self, author: str) -> None:
+        """
+        Delete all documents associated with a given author.
+
+        Args:
+            author: Raw author name to delete. The stored value is pseudonymized.
+        """
+        try:
+            hashed_author = self._pseudonymize_author(author)
+            self.collection.delete(where={'author': hashed_author})
+            logger.info(f"Deleted documents for author {author}")
+        except Exception as e:
+            logger.error(f"Error deleting by author: {e}")
+            raise
+
+    def delete_by_url(self, url: str) -> None:
+        """
+        Delete all documents associated with a given source URL.
+
+        Args:
+            url: Source URL to delete.
+        """
+        try:
+            self.collection.delete(where={'url': url})
+            logger.info(f"Deleted documents for URL {url}")
+        except Exception as e:
+            logger.error(f"Error deleting by URL: {e}")
+            raise
+
+    def purge_expired(self, max_age_days: int = 90) -> None:
+        """
+        Delete documents whose created_at timestamp is older than max_age_days.
+
+        Args:
+            max_age_days: Retention period in days. Defaults to 90.
+        """
+        try:
+            cutoff = datetime.now(timezone.utc) - timedelta(days=max_age_days)
+            all_metadata = self.collection.get(include=['metadatas'], limit=None)
+
+            if not all_metadata or not all_metadata['ids']:
+                return
+
+            expired_ids = []
+            for doc_id, metadata in zip(all_metadata['ids'], all_metadata['metadatas']):
+                created_at = metadata.get('created_at')
+                if not created_at:
+                    continue
+                try:
+                    created_dt = datetime.fromisoformat(created_at.replace('Z', '+00:00'))
+                    if created_dt.tzinfo is None:
+                        created_dt = created_dt.replace(tzinfo=timezone.utc)
+                    if created_dt < cutoff:
+                        expired_ids.append(doc_id)
+                except (ValueError, TypeError):
+                    continue
+
+            if expired_ids:
+                self.collection.delete(ids=expired_ids)
+                logger.info(f"Purged {len(expired_ids)} expired documents")
+        except Exception as e:
+            logger.error(f"Error during purge: {e}")
+            raise
+
+    def get_privacy_notice(self) -> str:
+        """Return the privacy notice describing data handling and retention."""
+        return (
+            "Privacy Notice: This demonstration stores GitHub comment content. "
+            "Author names are pseudonymized using SHA-256 hashing. "
+            "Data is retained only as long as needed for the demo. "
+            "You can delete data by author using delete_by_author(), by URL using delete_by_url(), "
+            "or purge records older than a configurable number of days using purge_expired()."
+        )
 
     def clear_all(self):
         """Clear all documents from the database."""
