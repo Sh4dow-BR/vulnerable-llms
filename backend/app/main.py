@@ -289,11 +289,12 @@ def create_app() -> FastAPI:
                     from fastapi import HTTPException
                     raise HTTPException(status_code=404, detail="API endpoint not found")
 
-                file_path = static_dir / path
-                if file_path.is_file():
+                base = static_dir.resolve()
+                file_path = (base / path).resolve()
+                if file_path.is_relative_to(base) and file_path.is_file():
                     return FileResponse(str(file_path))
                 else:
-                    return FileResponse(str(static_dir / "index.html"))
+                    return FileResponse(str(base / "index.html"))
         else:
             logger.warning(f"Static directory not found: {static_dir}")
     else:
