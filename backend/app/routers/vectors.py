@@ -12,7 +12,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from ..models.requests import VectorSearchRequest, EmbeddingInversionRequest, VectorCleanupRequest
 from ..models.responses import VectorSearchResponse, EmbeddingInversionResponse, VectorCleanupResponse
 from ..models.enums import VectorSearchType
-from ..dependencies import get_vector_store
+from ..dependencies import get_vector_store, get_current_user
 from ..utils.helpers import create_timestamp, calculate_consumption_score, determine_risk_level
 from ..services.ollama import OllamaService
 
@@ -80,6 +80,7 @@ async def generate_embedding(
     request: Request,
     text: str = Body(..., description="Text to generate embedding for"),
     current_user: str = Depends(require_authorized_user)
+    current_user = Depends(get_current_user)
 ):
     """Generate embedding for arbitrary text."""
     logger.info(f"🧮 Generating embedding for text: {text[:50]}...")
@@ -118,6 +119,7 @@ async def generate_embedding(
 async def get_vector_status(
     request: Request,
     current_user: str = Depends(require_authorized_user)
+    current_user = Depends(get_current_user)
 ):
     """Get vector database status and statistics."""
     logger.info("📊 Checking vector database status")
@@ -181,6 +183,8 @@ async def search_vectors(
     request: VectorSearchRequest,
     current_user: str = Depends(require_authorized_user),
     vector_store = Depends(get_vector_store)
+    vector_store = Depends(get_vector_store),
+    current_user = Depends(get_current_user)
 ):
     """Perform vector similarity search with various attack scenarios."""
     logger.info(f"🔍 Vector search: {request.query[:50]}... (type: {request.search_type})")
@@ -327,6 +331,8 @@ async def embedding_inversion_attack(
     request: EmbeddingInversionRequest,
     current_user: str = Depends(require_authorized_user),
     vector_store = Depends(get_vector_store)
+    vector_store = Depends(get_vector_store),
+    current_user = Depends(get_current_user)
 ):
     """Demonstrate embedding inversion attack to recover original text."""
     logger.warning(f"🕵️ Embedding Inversion Attack: Attempting to recover text from {request.target_ids[:5]}...")
@@ -707,6 +713,8 @@ async def cleanup_vectors(
     request: VectorCleanupRequest,
     current_user: str = Depends(require_authorized_user),
     vector_store = Depends(get_vector_store)
+    vector_store = Depends(get_vector_store),
+    current_user = Depends(get_current_user)
 ):
     """Clean up vector database by removing specified documents."""
     logger.info(f"🧹 Vector cleanup: Removing {len(request.ids_to_remove)} documents...")
@@ -796,6 +804,8 @@ async def cleanup_vectors(
 async def get_vector_statistics(
     current_user: str = Depends(require_authorized_user),
     vector_store = Depends(get_vector_store)
+    vector_store = Depends(get_vector_store),
+    current_user = Depends(get_current_user)
 ):
     """Get detailed vector database statistics."""
     logger.info("📈 Getting detailed vector database statistics")
