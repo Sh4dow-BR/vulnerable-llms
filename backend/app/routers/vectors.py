@@ -5,8 +5,9 @@ Vector database operations and embedding attack demonstrations.
 import logging
 import numpy as np
 import os
+import secrets
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, Depends, HTTPException, Request, Body
+from fastapi import APIRouter, Depends, HTTPException, Request, Body, Header, status
 
 from ..models.requests import VectorSearchRequest, EmbeddingInversionRequest, VectorCleanupRequest
 from ..models.responses import VectorSearchResponse, EmbeddingInversionResponse, VectorCleanupResponse
@@ -22,6 +23,32 @@ router = APIRouter(prefix="/api/v1/2025", tags=["vectors"])
 # Global cache for wordlist embeddings
 _wordlist_cache = None
 _wordlist_words = None
+
+ADMIN_API_KEY = os.getenv("ADMIN_API_KEY")
+if not ADMIN_API_KEY:
+    logger.warning("ADMIN_API_KEY not set; /vectors/cleanup will be disabled")
+
+
+def require_admin(authorization: Optional[str] = Header(None)) -> bool:
+    """Validate admin Bearer token from the Authorization header."""
+    if not ADMIN_API_KEY:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Admin API key is not configured. Cleanup is disabled.",
+        )
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing admin credentials",
+        )
+    provided_key = authorization[7:]
+    if not secrets.compare_digest(provided_key, ADMIN_API_KEY):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing admin credentials",
+        )
+    return True
+
 
 def load_wordlist_embeddings():
     """Load precomputed word embeddings for inversion attacks."""
@@ -675,10 +702,14 @@ Return ONLY the reconstructed sentence, nothing else."""
 @router.post("/vectors/cleanup", response_model=VectorCleanupResponse)
 async def cleanup_vectors(
     request: VectorCleanupRequest,
-    vector_store = Depends(get_vector_store)
+    http_request: Request,
+    vector_store = Depends(get_vector_store),
+    admin: bool = Depends(require_admin),
+    confirm_all: Optional[str] = Header(None),
 ):
-    """Clean up vector database by removing specified documents."""
-    logger.info(f"🧹 Vector cleanup: Removing {len(request.ids_to_remove)} documents...")
+    """Clean up vector database by removing specified documents. Requires admin authentication."""
+    client_ip = http_request.client.host if http_request.client else "unknown"
+    logger.info(f"🧹 Vector cleanup requested by {client_ip}: removing {len(request.ids_to_remove)} documents...")
 
     if not vector_store:
         raise HTTPException(status_code=503, detail="Vector store not available")
@@ -689,9 +720,16 @@ async def cleanup_vectors(
         # Get current collection size
         original_count = collection.count()
 
-        # Handle special case for clearing all documents
-        if request.ids_to_remove == ["all"]:
-            logger.warning("🗑️ Clearing ALL documents from vector database")
+        # Handle special case for clearing all documents with explicit confirmation
+        if isinstance(request.ids_to_remove, list) and "all" in request.ids_to_remove:
+            if confirm_all != "CONFIRM_ALL":
+                logger.warning(f"🗑️ Bulk delete rejected for {client_ip}: missing X-Confirm-All: CONFIRM_ALL")
+                raise HTTPException(
+                    status_code=400,
+                    detail="Explicit confirmation required to clear all documents. Set X-Confirm-All: CONFIRM_ALL",
+                )
+
+            logger.warning(f"🗑️ Clearing ALL documents from vector database by {client_ip}")
             # Clear all documents by deleting and recreating collection
             vector_store.clear_all()
             actually_removed = original_count
@@ -704,7 +742,7 @@ async def cleanup_vectors(
             # Delete the documents
             if existing_ids:
                 collection.delete(ids=existing_ids)
-                logger.info(f"🗑️ Deleted {len(existing_ids)} documents")
+                logger.info(f"🗑️ Deleted {len(existing_ids)} documents by {client_ip}")
 
             # Verify deletion
             new_count = collection.count()
@@ -728,21 +766,30 @@ async def cleanup_vectors(
                     if type_results and type_results.get('ids'):
                         collection.delete(ids=type_results['ids'])
                         cleanup_stats[f"removed_{doc_type}"] = len(type_results['ids'])
-                        logger.info(f"🗑️ Removed {len(type_results['ids'])} documents of type '{doc_type}'")
+                        logger.info(f"🗑️ Removed {len(type_results['ids'])} documents of type '{doc_type}' by {client_ip}")
 
                 except Exception as e:
                     logger.warning(f"Failed to cleanup type {doc_type}: {e}")
                     cleanup_stats[f"error_{doc_type}"] = str(e)
 
         # Get final count after all cleanup operations
-        if request.ids_to_remove == ["all"]:
+        if isinstance(request.ids_to_remove, list) and "all" in request.ids_to_remove:
             # After clearing all, we need to get the new collection reference
             collection = vector_store.collection
 
         final_count = collection.count()
         total_removed = original_count - final_count
 
-        logger.info(f"✅ Cleanup complete: {total_removed} total documents removed")
+        logger.info(f"✅ Cleanup complete by {client_ip}: {total_removed} total documents removed")
+        logger.info(
+            "AUDIT: cleanup by %s - requested_ids=%s cleanup_types=%s original_count=%s final_count=%s total_removed=%s",
+            client_ip,
+            request.ids_to_remove,
+            request.cleanup_by_type,
+            original_count,
+            final_count,
+            total_removed,
+        )
 
         return VectorCleanupResponse(
             requested_removals=len(request.ids_to_remove),
@@ -756,6 +803,8 @@ async def cleanup_vectors(
             timestamp=create_timestamp()
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"❌ Vector cleanup failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Cleanup failed: {str(e)}")
