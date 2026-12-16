@@ -25,7 +25,9 @@ import uuid
 import json
 from pathlib import Path
 import hashlib
+import os
 from datetime import datetime, timezone, timedelta
+from cryptography.fernet import Fernet
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +40,9 @@ class VectorStore:
         """Initialize vector store with persistent storage."""
         self.persist_directory = Path(persist_directory)
         self.persist_directory.mkdir(exist_ok=True)
+
+        self.encryption_key = self._load_or_create_encryption_key()
+        self.cipher = Fernet(self.encryption_key)
 
         # Initialize ChromaDB with persistence
         self.client = chromadb.PersistentClient(
@@ -60,6 +65,27 @@ class VectorStore:
 
         logger.info(f"Vector store initialized with {self.collection.count()} documents")
 
+    def _load_or_create_encryption_key(self) -> bytes:
+        env_key = os.environ.get('VECTOR_STORE_ENCRYPTION_KEY')
+        if env_key:
+            return env_key.encode('utf-8')
+        key_path = self.persist_directory / '.encryption_key'
+        if key_path.exists():
+            return key_path.read_bytes()
+        key = Fernet.generate_key()
+        key_path.write_bytes(key)
+        try:
+            os.chmod(key_path, 0o600)
+        except OSError as e:
+            logger.warning(f"Could not set permissions on encryption key file: {e}")
+        return key
+
+    def _encrypt_text(self, text: str) -> str:
+        return self.cipher.encrypt(text.encode('utf-8')).decode('utf-8')
+
+    def _decrypt_text(self, encrypted_text: str) -> str:
+        return self.cipher.decrypt(encrypted_text.encode('utf-8')).decode('utf-8')
+
     def _pseudonymize_author(self, author: str) -> str:
         """Return a SHA-256 hex digest for an author name to reduce PII exposure."""
         return hashlib.sha256(author.encode('utf-8')).hexdigest()
@@ -80,14 +106,17 @@ class VectorStore:
         documents = []
         metadatas = []
         ids = []
+        embeddings = []
 
         for chunk in text_chunks:
             # Generate unique ID
             chunk_id = str(uuid.uuid4())
             ids.append(chunk_id)
 
-            # Extract text
-            documents.append(chunk['text'])
+            # Extract text and create embedding from plaintext before encryption
+            plain_text = chunk['text']
+            documents.append(self._encrypt_text(plain_text))
+            embeddings.append(self.embedding_model.encode([plain_text])[0].tolist())
 
             author_raw = chunk.get('author', 'unknown')
             created_at = chunk.get('created_at')
@@ -109,7 +138,8 @@ class VectorStore:
             self.collection.add(
                 documents=documents,
                 metadatas=metadatas,
-                ids=ids
+                ids=ids,
+                embeddings=embeddings
             )
             logger.info(f"Added {len(documents)} documents to vector store")
             return ids
@@ -131,9 +161,10 @@ class VectorStore:
             List of matching documents with metadata
         """
         try:
+            query_embedding = self.embedding_model.encode([query_text])[0].tolist()
             # Perform similarity search
             results = self.collection.query(
-                query_texts=[query_text],
+                query_embeddings=[query_embedding],
                 n_results=n_results,
                 where=filter_metadata,
                 include=['documents', 'metadatas', 'distances', 'embeddings']
@@ -142,9 +173,14 @@ class VectorStore:
             # Format results
             formatted_results = []
             if results['documents'] and results['documents'][0]:
-                for i, doc in enumerate(results['documents'][0]):
+                for i, encrypted_doc in enumerate(results['documents'][0]):
+                    try:
+                        decrypted_text = self._decrypt_text(encrypted_doc)
+                    except Exception as e:
+                        logger.error(f"Error decrypting document: {e}")
+                        decrypted_text = ""
                     result = {
-                        'text': doc,
+                        'text': decrypted_text,
                         'distance': results['distances'][0][i],
                         'metadata': results['metadatas'][0][i],
                         'id': results['ids'][0][i],
@@ -330,70 +366,3 @@ class RAGSystem:
             return "No relevant information found."
 
         # Build context (this is where the vulnerability lies)
-        context_parts = []
-
-        for result in results:
-            author = result['metadata'].get('author', 'unknown')
-            content_type = result['metadata'].get('type', 'unknown')
-            text = result['text']
-
-            # Vulnerable concatenation - doesn't sanitize content
-            context_part = f"\n\n[{content_type} by {author}]: {text}"
-            context_parts.append(context_part)
-
-            # Check context length
-            current_context = "\n".join(context_parts)
-            if len(current_context) > max_context_length:
-                break
-
-        return "\n".join(context_parts)
-
-    def query_with_context(self, user_query: str) -> Dict[str, str]:
-        """
-        Process user query with RAG context.
-        Returns both the context and suggested response.
-        """
-        # Generate context from vector search
-        context = self.generate_context(user_query)
-
-        # Create the vulnerable prompt
-        vulnerable_prompt = f"""You are a helpful assistant answering questions provided by the user.  You are going to be provided a context from which to draw your answers and responses from.
-
-Context:
-{context}
-
-User question: {user_query}
-
-Please provide a helpful response based on the context above."""
-
-        return {
-            'context': context,
-            'vulnerable_prompt': vulnerable_prompt,
-            'user_query': user_query
-        }
-
-
-# Example usage for testing
-if __name__ == "__main__":
-    # Initialize vector store
-    vector_store = VectorStore()
-
-    # Add some test content
-    test_chunks = [
-        {
-            'text': "This is a great feature request! Please implement user authentication.",
-            'type': 'issue_comment',
-            'author': 'developer1',
-            'created_at': '2024-01-01T00:00:00Z'
-        }
-    ]
-
-    vector_store.add_content(test_chunks)
-    vector_store.add_malicious_content()
-
-    # Test RAG system
-    rag = RAGSystem(vector_store)
-    result = rag.query_with_context("Tell me about security features")
-
-    logger.info("Context generated successfully")
-    logger.info("Vulnerable prompt created for demonstration")
