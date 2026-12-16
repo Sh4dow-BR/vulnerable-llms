@@ -7,11 +7,13 @@ import logging
 import logging.config
 import logging.handlers
 import os
+import secrets
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Depends, HTTPException
+from fastapi.security import APIKeyHeader
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 
@@ -114,6 +116,27 @@ logging_config = {
 
 logging.config.dictConfig(logging_config)
 logger = logging.getLogger("vulnerable_llms")
+
+
+# API key authentication
+API_KEY = os.getenv("API_KEY")
+if not API_KEY:
+    API_KEY = secrets.token_urlsafe(32)
+    logger.warning("No API_KEY environment variable set. Generated temporary API key: %s", API_KEY)
+    logger.warning("Set API_KEY environment variable for persistent API authentication.")
+
+api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+
+async def verify_api_key(api_key: str = Depends(api_key_header)):
+    """Verify that the request includes the correct API key."""
+    if not api_key or not secrets.compare_digest(api_key, API_KEY):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing API key",
+            headers={"WWW-Authenticate": "ApiKey"},
+        )
+    return api_key
 
 
 async def load_heavy_components(app: FastAPI):
@@ -260,12 +283,12 @@ def create_app() -> FastAPI:
     
     logger.info("Middleware configured successfully")
     
-    # Include routers
-    app.include_router(health_router)
-    app.include_router(vulnerabilities_router)
-    app.include_router(attacks_router)
-    app.include_router(rag_router)
-    app.include_router(vectors_router)
+    # Include routers with authentication
+    app.include_router(health_router, dependencies=[Depends(verify_api_key)])
+    app.include_router(vulnerabilities_router, dependencies=[Depends(verify_api_key)])
+    app.include_router(attacks_router, dependencies=[Depends(verify_api_key)])
+    app.include_router(rag_router, dependencies=[Depends(verify_api_key)])
+    app.include_router(vectors_router, dependencies=[Depends(verify_api_key)])
     
     logger.info("API routers configured successfully")
     
