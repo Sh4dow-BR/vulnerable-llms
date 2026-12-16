@@ -5,6 +5,7 @@ Main FastAPI application with modern architecture.
 import asyncio
 import logging
 import logging.config
+import logging.handlers
 import os
 import sys
 from contextlib import asynccontextmanager
@@ -32,6 +33,19 @@ from .routers import (
     vectors_router
 )
 
+os.umask(0o077)
+
+AUDIT_LOG_DIR = Path(os.getenv("AUDIT_LOG_DIR", Path(__file__).resolve().parent.parent / "logs")).resolve()
+os.makedirs(AUDIT_LOG_DIR, mode=0o700, exist_ok=True)
+os.chmod(AUDIT_LOG_DIR, 0o700)
+AUDIT_LOG_FILE = AUDIT_LOG_DIR / "app_audit.log"
+AUDIT_LOG_FILE.touch(mode=0o600, exist_ok=True)
+os.chmod(AUDIT_LOG_FILE, 0o600)
+AUDIT_RETENTION_DAYS = int(os.getenv("AUDIT_LOG_RETENTION_DAYS", "365"))
+LOG_MGMT_HOST = os.getenv("LOG_MGMT_HOST", "127.0.0.1")
+LOG_MGMT_PORT = int(os.getenv("LOG_MGMT_PORT", "514"))
+LOG_MGMT_ADDRESS = [LOG_MGMT_HOST, LOG_MGMT_PORT]
+
 # Configure logging
 logging_config = {
     "version": 1,
@@ -51,33 +65,50 @@ logging_config = {
             "level": settings.log_level,
             "formatter": "detailed",
             "stream": "ext://sys.stdout"
+        },
+        "audit_file": {
+            "class": "logging.handlers.TimedRotatingFileHandler",
+            "level": settings.log_level,
+            "formatter": "detailed",
+            "filename": str(AUDIT_LOG_FILE),
+            "when": "midnight",
+            "backupCount": AUDIT_RETENTION_DAYS,
+            "encoding": "utf-8",
+            "delay": False
+        },
+        "syslog_critical": {
+            "class": "logging.handlers.SysLogHandler",
+            "level": "CRITICAL",
+            "formatter": "detailed",
+            "address": LOG_MGMT_ADDRESS,
+            "facility": 16
         }
     },
     "loggers": {
         "vulnerable_llms": {
             "level": "DEBUG",
-            "handlers": ["console"],
+            "handlers": ["console", "audit_file", "syslog_critical"],
             "propagate": False
         },
         "uvicorn": {
             "level": "INFO",
-            "handlers": ["console"],
+            "handlers": ["console", "audit_file", "syslog_critical"],
             "propagate": False
         },
         "uvicorn.error": {
             "level": "INFO",
-            "handlers": ["console"],
+            "handlers": ["console", "audit_file", "syslog_critical"],
             "propagate": False
         },
         "uvicorn.access": {
             "level": "INFO",
-            "handlers": ["console"],
+            "handlers": ["console", "audit_file", "syslog_critical"],
             "propagate": False
         }
     },
     "root": {
         "level": "INFO",
-        "handlers": ["console"]
+        "handlers": ["console", "audit_file", "syslog_critical"]
     }
 }
 
