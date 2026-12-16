@@ -3,14 +3,59 @@ FastAPI dependency injection providers.
 """
 
 import logging
+import os
+import secrets
 from typing import Optional, Tuple
+
 from fastapi import Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .config import settings
 from .services.ollama import OllamaService
 from .services.vulnerability_analyzer import VulnerabilityAnalyzer
 
 logger = logging.getLogger(__name__)
+
+
+_bearer_scheme = HTTPBearer(auto_error=False)
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+async def require_rag_write_authorization(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer_scheme),
+) -> None:
+    """Require a valid Bearer token for mutating RAG/vector-store operations.
+
+    Read-only HTTP methods are allowed without authentication. Non-safe methods
+    must provide a Bearer token matching the configured RAG API key.
+    """
+    if request.method.upper() in _SAFE_METHODS:
+        return
+
+    expected_token = (
+        getattr(settings, "rag_api_key", None)
+        or getattr(settings, "api_key", None)
+        or os.getenv("RAG_API_KEY")
+        or os.getenv("API_KEY")
+    )
+    if not expected_token:
+        raise HTTPException(
+            status_code=503,
+            detail="RAG write API key is not configured",
+        )
+
+    if credentials is None or not credentials.credentials:
+        raise HTTPException(
+            status_code=401,
+            detail="Bearer token required for RAG write operations",
+        )
+
+    if not secrets.compare_digest(str(credentials.credentials), str(expected_token)):
+        raise HTTPException(
+            status_code=403,
+            detail="Invalid bearer token",
+        )
 
 
 # Global service instances (will be initialized on startup)
@@ -64,8 +109,11 @@ async def get_rag_components(request: Request) -> Tuple[any, any]:
     return app_state.vector_store, app_state.rag_system
 
 
-async def get_vector_store(request: Request) -> any:
-    """Dependency to get vector store instance."""
+async def get_vector_store(
+    request: Request,
+    _: None = Depends(require_rag_write_authorization),
+) -> any:
+    """Dependency to get vector store instance for mutating operations."""
     vector_store, _ = await get_rag_components(request)
     return vector_store
 
