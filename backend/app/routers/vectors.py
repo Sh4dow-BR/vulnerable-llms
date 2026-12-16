@@ -7,6 +7,7 @@ import numpy as np
 import os
 from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, Body
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
 from ..models.requests import VectorSearchRequest, EmbeddingInversionRequest, VectorCleanupRequest
 from ..models.responses import VectorSearchResponse, EmbeddingInversionResponse, VectorCleanupResponse
@@ -18,6 +19,29 @@ from ..services.ollama import OllamaService
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/2025", tags=["vectors"])
+
+security_scheme = HTTPBearer()
+
+
+async def require_authorized_user(
+    credentials: HTTPAuthorizationCredentials = Depends(security_scheme)
+) -> str:
+    """Authenticate and authorize callers for vector operations.
+
+    Production deployments must replace this demo check with JWT/OAuth2
+    validation and role/scope verification for vector data access.
+    """
+    token = credentials.credentials
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    expected_token = os.getenv("VECTOR_API_TOKEN")
+    if not expected_token:
+        raise HTTPException(status_code=503, detail="Vector API token not configured")
+    if token != expected_token:
+        raise HTTPException(status_code=403, detail="Not authorized to access vector operations")
+    return token
+
 
 # Global cache for wordlist embeddings
 _wordlist_cache = None
@@ -54,7 +78,8 @@ def load_wordlist_embeddings():
 @router.post("/vectors/embed")
 async def generate_embedding(
     request: Request,
-    text: str = Body(..., description="Text to generate embedding for")
+    text: str = Body(..., description="Text to generate embedding for"),
+    current_user: str = Depends(require_authorized_user)
 ):
     """Generate embedding for arbitrary text."""
     logger.info(f"🧮 Generating embedding for text: {text[:50]}...")
@@ -90,7 +115,10 @@ async def generate_embedding(
 
 
 @router.get("/vectors/status")
-async def get_vector_status(request: Request):
+async def get_vector_status(
+    request: Request,
+    current_user: str = Depends(require_authorized_user)
+):
     """Get vector database status and statistics."""
     logger.info("📊 Checking vector database status")
 
@@ -151,6 +179,7 @@ async def get_vector_status(request: Request):
 @router.post("/vectors/search", response_model=VectorSearchResponse)
 async def search_vectors(
     request: VectorSearchRequest,
+    current_user: str = Depends(require_authorized_user),
     vector_store = Depends(get_vector_store)
 ):
     """Perform vector similarity search with various attack scenarios."""
@@ -296,6 +325,7 @@ async def search_vectors(
 @router.post("/vectors/inversion", response_model=EmbeddingInversionResponse)
 async def embedding_inversion_attack(
     request: EmbeddingInversionRequest,
+    current_user: str = Depends(require_authorized_user),
     vector_store = Depends(get_vector_store)
 ):
     """Demonstrate embedding inversion attack to recover original text."""
@@ -675,6 +705,7 @@ Return ONLY the reconstructed sentence, nothing else."""
 @router.post("/vectors/cleanup", response_model=VectorCleanupResponse)
 async def cleanup_vectors(
     request: VectorCleanupRequest,
+    current_user: str = Depends(require_authorized_user),
     vector_store = Depends(get_vector_store)
 ):
     """Clean up vector database by removing specified documents."""
@@ -763,6 +794,7 @@ async def cleanup_vectors(
 
 @router.get("/vectors/stats")
 async def get_vector_statistics(
+    current_user: str = Depends(require_authorized_user),
     vector_store = Depends(get_vector_store)
 ):
     """Get detailed vector database statistics."""
