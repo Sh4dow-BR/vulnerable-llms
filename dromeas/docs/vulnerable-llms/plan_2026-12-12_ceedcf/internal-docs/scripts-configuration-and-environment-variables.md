@@ -1,6 +1,6 @@
 # Scripts, configuration, and environment variables
 
-This page covers the development tooling, scripts, and environment variables that drive the vulnerable-llms project. Use it to run, configure, and tune the development environment. For first-time setup, see [Getting Started](doc:4006e3bb-0f38-4161-aac0-ae84e22ef003).
+This page covers the development tooling, scripts, and environment variables that drive the vulnerable-llms project. Use it to run, configure, and tune the development environment. For first-time setup, see [Getting Started](./prerequisites-installation-and-first-run.md).
 
 ## Root npm scripts
 
@@ -93,7 +93,7 @@ export default defineConfig({
 Key development behaviors:
 
 - The React plugin enables the JSX transform and Fast Refresh.
-- `build.outDir` redirects the Vite production output to `build` instead of Vite's default `dist`. The `tsc` server build (`build:server`) is what produces `dist/index.js`, which the `start` scripts execute. See [Frontend build and Express serving runtime](doc:cb294bc4-34a4-47b6-8f9d-1014a49ed159) for the full runtime picture.
+- `build.outDir` redirects the Vite production output to `build` instead of Vite's default `dist`. The `tsc` server build (`build:server`) is what produces `dist/index.js`, which the `start` scripts execute. See Frontend build and Express serving runtime for the full runtime picture.
 - The dev server binds to `0.0.0.0:3000` so it's reachable from inside Docker.
 - `watch.usePolling: true` with `interval: 500` detects file changes on filesystems that don't emit native events, which is common with Docker bind mounts.
 - The watch `ignored` pattern `'!**/node_modules/**'` uses a leading `!` to negate the exclusion, so `node_modules` stays inside the watched set.
@@ -132,7 +132,7 @@ export default defineConfig({
 });
 ```
 
-Tests run in the `jsdom` environment, expose globals (`describe`, `it`, and so on) without imports, load `./src/setupTests.ts` before each run, and match only `src/**/*.{test,spec}.{ts,tsx}`. See [Testing strategy and running tests](doc:33a48d0a-e48b-43e3-b1bf-5cd40a644922) for the backend test layout.
+Tests run in the `jsdom` environment, expose globals (`describe`, `it`, and so on) without imports, load `./src/setupTests.ts` before each run, and match only `src/**/*.{test,spec}.{ts,tsx}`. See [Testing strategy and running tests](./testing-strategy-and-running-tests.md) for the backend test layout.
 
 ## Environment variables
 
@@ -227,7 +227,7 @@ Computed properties on `Settings`:
 - `is_production` returns `self.environment == "production"`.
 - `is_development` returns `self.environment == "development"`.
 
-`settings.cors_origins` defaults to `["*"]` and feeds the FastAPI CORS middleware. The code comment marks this as intentionally permissive for educational demos and notes that production should replace `["*"]` with specific allowed origins. Model provisioning variables (`OLLAMA_MODEL`, `OLLAMA_TOOL_MODEL`, `OLLAMA_AUTO_PULL`) are detailed in [LLM runtime and model provisioning](doc:36b9b554-5934-4fbb-ab15-dc05017c1a34).
+`settings.cors_origins` defaults to `["*"]` and feeds the FastAPI CORS middleware. The code comment marks this as intentionally permissive for educational demos and notes that production should replace `["*"]` with specific allowed origins. Model provisioning variables (`OLLAMA_MODEL`, `OLLAMA_TOOL_MODEL`, `OLLAMA_AUTO_PULL`) are detailed in LLM runtime and model provisioning.
 
 ### Frontend and container environment variables
 
@@ -368,11 +368,10 @@ services:
       - OLLAMA_MAX_LOADED_MODELS=2
 ```
 
-Alternatively, set the model and auto-pull behavior through the backend settings (`OLLAMA_MODEL`, `OLLAMA_TOOL_MODEL`, `OLLAMA_AUTO_PULL`) as described in [LLM runtime and model provisioning](doc:36b9b554-5934-4fbb-ab15-dc05017c1a34).
+Alternatively, set the model and auto-pull behavior through the backend settings (`OLLAMA_MODEL`, `OLLAMA_TOOL_MODEL`, `OLLAMA_AUTO_PULL`) as described in LLM runtime and model provisioning.
 
 ## Related
 
-- [Testing strategy and running tests](doc:33a48d0a-e48b-43e3-b1bf-5cd40a644922)
-- [Troubleshooting and debugging](doc:16dceba0-d7ac-453d-aa5a-fd8525f26fd9)
-- [Technical reference](doc:7db8c3d0-2a99-4ed5-856e-131805976325)
-- [Frontend build and Express serving runtime](doc:cb294bc4-34a4-47b6-8f9d-1014a49ed159)
+- [Testing strategy and running tests](./testing-strategy-and-running-tests.md)
+- [Troubleshooting and debugging](./troubleshooting-and-debugging.md)
+- [Technical reference](./technical-reference.md)

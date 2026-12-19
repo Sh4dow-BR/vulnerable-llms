@@ -62,7 +62,7 @@ This option runs frontend, backend, and Ollama together with a single command.
 
 The `app` service also declares anonymous volumes for `/app/frontend/node_modules` and `/app/frontend/build`, and sets `ENVIRONMENT` and `NODE_ENV` to `development`. It also mounts `./scripts` into the image during the build so the startup script at `/app/scripts/docker-dev-start.sh` is present.
 
-The `app` container runs `/app/scripts/docker-dev-start.sh`, which sequences backend health checks before starting the frontend. For Docker startup failure cases and the model pull settings, see [Troubleshooting & Debugging](doc:16dceba0-d7ac-453d-aa5a-fd8525f26fd9).
+The `app` container runs `/app/scripts/docker-dev-start.sh`, which sequences backend health checks before starting the frontend. For Docker startup failure cases and the model pull settings, see [Troubleshooting & Debugging](./troubleshooting-and-debugging.md).
 
 ## Option 2: Local development flow
 
@@ -99,7 +99,7 @@ Use this flow for hot reload and a directly managed Python backend.
 > [!NOTE]
 > The README also shows a virtual environment route: create a Python 3.11 venv, activate it, install `requirements.txt`, then run `cd backend && python main.py`. The `install:backend` script installs the same requirements through `pip`.
 
-The root scripts referenced above are defined in `package.json`. For the full list of development, build, lint, and test scripts, see [Scripts, Configuration and Environment Variables](doc:213fdc7b-e003-4b03-b643-b451164601d8). For the Express serving runtime used by `server:dev` and `start:http`, see [Frontend Build and Express Serving Runtime](doc:cb294bc4-34a4-47b6-8f9d-1014a49ed159).
+The root scripts referenced above are defined in `package.json`. For the full list of development, build, lint, and test scripts, see [Scripts, Configuration and Environment Variables](./scripts-configuration-and-environment-variables.md). For the Express serving runtime used by `server:dev` and `start:http`, see Frontend Build and Express Serving Runtime.
 
 ## Pull ollama models and verify readiness
 
@@ -117,7 +117,7 @@ GET http://localhost:5000/health/ready
 
 The readiness response includes a `models_ready` field. Wait until `models_ready: true` before starting a demo.
 
-Default model selection uses configured model names. To use different models, set `OLLAMA_MODEL` and `OLLAMA_TOOL_MODEL`; set `OLLAMA_AUTO_PULL=false` to skip the automatic pull on startup. For the full Ollama and embedding cache setup, see [LLM Runtime and Model Provisioning](doc:36b9b554-5934-4fbb-ab15-dc05017c1a34).
+Default model selection uses configured model names. To use different models, set `OLLAMA_MODEL` and `OLLAMA_TOOL_MODEL`; set `OLLAMA_AUTO_PULL=false` to skip the automatic pull on startup. For the full Ollama and embedding cache setup, see LLM Runtime and Model Provisioning.
 
 Figure: First-run readiness sequence
 
@@ -167,4 +167,4 @@ Expected endpoints for the smoke check are:
 
 The application is designed to demonstrate real vulnerabilities and runs entirely offline. Use it only for education and authorized security testing, and follow responsible disclosure practices. Restrict access to the three exposed ports to your local machine or an isolated lab network.
 
-For common startup errors such as ChromaDB compilation failures on macOS, model pull delays, and port conflicts, see [Troubleshooting & Debugging](doc:16dceba0-d7ac-453d-aa5a-fd8525f26fd9). For repository layout and contribution workflow, see [Contributing Guide](doc:9fdf762c-05db-4f40-986c-f06953fc6fe9). To validate your setup with the test suites, see [Testing Strategy and Running Tests](doc:33a48d0a-e48b-43e3-b1bf-5cd40a644922).
+For common startup errors such as ChromaDB compilation failures on macOS, model pull delays, and port conflicts, see [Troubleshooting & Debugging](./troubleshooting-and-debugging.md). For repository layout and contribution workflow, see Contributing Guide. To validate your setup with the test suites, see [Testing Strategy and Running Tests](./testing-strategy-and-running-tests.md).
