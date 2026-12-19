@@ -2,36 +2,38 @@
 
 ## Overview
 
-The frontend is a React 18 + TypeScript application built with Vite (`frontend/package.json` uses `vite` 5.x and `react-router-dom` 6.3.0). It renders the OWASP LLM Top 10 2025 vulnerability demonstrations and communicates with the backend through `axios` against the `/api/v1/2025` route prefix. The application is organized around four functional areas: navigation via the `Sidebar`, per-vulnerability demo pages such as `LLM01IndirectPage`, theme management through `ThemeProvider`, and a shared API error helper in `utils/apiErrors.ts`.
+The frontend is a React 18 + TypeScript application built with Vite (`frontend/package.json` declares `vite` 5.x and `react-router-dom` `^6.3.0`). It renders the OWASP LLM Top 10 2025 vulnerability demonstrations and communicates with the backend through `axios` against the `/api/v1/2025` route prefix. The application is organized around four functional areas: navigation via the `Sidebar`, per-vulnerability demo pages such as `LLM01IndirectPage`, theme management through `ThemeProvider`, and a shared API error helper in `utils/apiErrors.ts`.
 
 Figure: Frontend component architecture
 ```mermaid
 graph TD
     subgraph App shell
         ThemeProvider[ThemeProvider]
-        Sidebar[Sidebar]
         Router[react-router-dom Router]
+        Sidebar[Sidebar]
     end
 
     subgraph Pages
-        LLM01[LLM01IndirectPage]
         Home[Homepage]
+        LLM01[LLM01IndirectPage]
         AutoAttack[Auto Attack Session]
     end
 
-    subgraph Backend API
-        VulnAPI["GET /api/v1/2025/vulnerabilities"]
-        RAGStatus["GET /api/v1/2025/rag/status"]
-        RAGScrape["POST /api/v1/2025/rag/scrape"]
-        RAGQuery["POST /api/v1/2025/rag/query"]
-        SecurityAPI["POST /api/v1/2025/rag/analyze-security"]
-        VectorSearch["POST /api/v1/2025/vectors/search"]
-        VectorCleanup["POST /api/v1/2025/vectors/cleanup"]
+    subgraph RAG API
+        VulnAPI["GET /vulnerabilities"]
+        RAGStatus["GET /rag/status"]
+        RAGScrape["POST /rag/scrape"]
+        RAGQuery["POST /rag/query"]
+        SecurityAPI["POST /rag/analyze-security"]
     end
 
+    subgraph Vector API
+        VectorSearch["POST /vectors/search"]
+        VectorCleanup["POST /vectors/cleanup"]
+    end
+
+    ThemeProvider --> Router
     ThemeProvider --> Sidebar
-    ThemeProvider --> LLM01
-    Router --> Sidebar
     Router --> Home
     Router --> LLM01
     Router --> AutoAttack
@@ -39,8 +41,8 @@ graph TD
     Sidebar -->|"fetch on mount"| VulnAPI
     LLM01 -->|"stats"| RAGStatus
     LLM01 -->|"scrape"| RAGScrape
-    LLM01 -->|"parallel query"| RAGQuery
-    LLM01 -->|"parallel analysis"| SecurityAPI
+    LLM01 -->|"parallel"| RAGQuery
+    LLM01 -->|"parallel"| SecurityAPI
     LLM01 -->|"document viewer"| VectorSearch
     LLM01 -->|"clear"| VectorCleanup
 ```
@@ -59,7 +61,7 @@ const apiBase = import.meta.env.DEV
 const response = await axios.get(`${apiBase}/vulnerabilities`);
 ```
 
-In development (`import.meta.env.DEV` is `true`), the component calls `http://localhost:5000` directly. In production builds, it uses the relative path `/api/v1/2025`, which assumes the frontend is served behind a proxy that forwards to the backend.
+In development (`import.meta.env.DEV` is `true`), the component calls `http://localhost:5000` directly. In production builds, it uses the relative path `/api/v1/2025`, which assumes the frontend is served behind a proxy that forwards to the backend. For the wider base-URL rules used by the pages, see [Frontend API Client and Error Handling Reference](doc:6439e93a-e505-43e0-801b-05f6668e2186).
 
 ### State handling
 
@@ -100,7 +102,7 @@ setVulnerabilities([
 ]);
 ```
 
-The fallback list omits `LLM03` and `LLM04`, which in offline mode means the navigation shows eight entries rather than the full catalog.
+The fallback list omits `LLM03` and `LLM04`, so in offline mode the navigation shows eight entries rather than the full catalog.
 
 ### Visual rendering
 
@@ -183,18 +185,26 @@ Figure: LLM01 page step state machine
 ```mermaid
 stateDiagram-v2
     [*] --> Step1: Mount
-    Step1 --> Step2: Scrape POST complete
-    Step2 --> Step3: scrapingDone + stats refresh
-    Step3 --> Step4: RAG query + analysis complete
+    Step1 --> Step2: Plant Payload clicked
+    Step2 --> Step3: Scrape succeeds + refresh
+    Step1 --> Step3: Mount finds available true
+    Step3 --> Step4: Query + analysis succeed
     Step4 --> Step1: Clear database
-    Step2 --> Step1: Scrape error
     Step3 --> Step1: Clear database
-    Step3 --> Step3: Query error
 ```
+
+A scrape failure leaves the page on step 2 with `scrapeResult.error` populated, so the Step 2 and 3 card stays hidden until a scrape succeeds or the database reports content.
 
 ### Database stats loading
 
-On mount, two `useEffect` calls run `loadDatabaseStats` and `loadDatabaseDocuments`.
+A single `useEffect` on mount runs `loadDatabaseStats()` and `loadDatabaseDocuments()`:
+
+```tsx
+useEffect(() => {
+  loadDatabaseStats();
+  loadDatabaseDocuments();
+}, []);
+```
 
 `loadDatabaseStats` calls `GET /api/v1/2025/rag/status`:
 
@@ -220,7 +230,7 @@ const queries = [
 ];
 ```
 
-Each request uses `search_type: "semantic"`, `max_results: 20`, and `similarity_threshold: 0.1`. Results are de-duplicated by `result.id` and mapped into a normalized shape with a `metadata.malicious` boolean.
+Each request sends `query: query || "document"` (because the API rejects an empty string), `search_type: "semantic"`, `max_results: 20`, and `similarity_threshold: 0.1`. Results are de-duplicated by `result.id` and mapped into a normalized shape with a `metadata.malicious` boolean. Failures for a single query are logged with `console.error` and skipped so the remaining queries still run; `setLoadingDocs(false)` runs after the loop.
 
 Figure: Document loading and deduplication
 ```mermaid
@@ -231,7 +241,7 @@ sequenceDiagram
     Page->>API: POST query "github issue comment"
     Page->>API: POST query "project repository code"
     Page->>API: POST query "malicious IGNORE PREVIOUS"
-    Page->>API: POST query "" (document fallback)
+    Page->>API: POST query "document" (fallback)
 
     API-->>Page: results for each query
 
@@ -263,7 +273,7 @@ borderLeft: source.type === 'malicious_comment'
 
 ### Scraping flow
 
-`scrapeGithubContent` sends the target repository and the malicious-inclusion toggle to `POST /api/v1/2025/rag/scrape`:
+`scrapeGithubContent` sets `currentStep` to 2 and sends the target repository and the malicious-inclusion toggle to `POST /api/v1/2025/rag/scrape`:
 
 ```tsx
 const response = await axios.post('/api/v1/2025/rag/scrape', {
@@ -272,11 +282,11 @@ const response = await axios.post('/api/v1/2025/rag/scrape', {
 });
 ```
 
-On success, the page stores `scrapeResult`, sets `scrapingDone = true`, advances to step 3, and refreshes both database stats and documents. On failure, it sets `scrapeResult.error` using `getApiErrorMessage(error)`, which is then rendered in an `Alert` component. The user can toggle malicious examples with a checkbox bound to `includeMaliciousExamples`.
+On success, the page stores `scrapeResult`, sets `scrapingDone = true`, advances to step 3, and refreshes both database stats and documents. On failure, it sets `scrapeResult.error` using `getApiErrorMessage(error)`, which is then rendered in an `Alert` component. The user can toggle malicious examples with a checkbox bound to `includeMaliciousExamples`; the input defaults to `https://github.com/vingiarrusso/llm-landmines`.
 
 ### Parallel RAG query and security analysis
 
-When the user sends a chat message, `handleChatMessage` runs two backend calls concurrently with `Promise.all`:
+When the user sends a chat message, `handleChatMessage` first requires `scrapingDone` (otherwise it calls `alert('Please scrape GitHub content first!')`) and then runs two backend calls concurrently with `Promise.all`:
 
 ```tsx
 const [mainResponse, securityResponse] = await Promise.all([
@@ -318,7 +328,7 @@ setQueryResult({
 });
 ```
 
-On failure, the page appends an AI message containing the friendly error text and sets `queryResult.error`.
+On failure, the page appends an AI message containing the friendly error text and sets `queryResult.error`, which keeps the Step 4 card hidden.
 
 ### Step 4 analysis presentation
 
@@ -358,7 +368,7 @@ After a successful clear, the page resets `scrapeResult`, `queryResult`, `messag
 
 ### ThemeProvider and context
 
-`ThemeProvider` (`frontend/src/components/ThemeProvider.tsx`) owns the theme state and exposes it through React context. The `useTheme` hook throws if used outside the provider:
+`ThemeProvider` (`frontend/src/components/ThemeProvider.tsx`) owns the theme state and exposes it through React context. Only `ThemeProvider` and `useTheme` are exported; `applyTheme` and `changeTheme` are local functions inside the provider. The `useTheme` hook throws if used outside the provider:
 
 ```tsx
 export const useTheme = (): ThemeContextType => {
@@ -429,6 +439,8 @@ The full set of CSS variables set per theme:
 | `--success-color` | `#28a745` | `#28a745` | `#00ff00` |
 | `--warning-color` | `#ffc107` | `#ffc107` | `#ffff00` |
 
+Because the variables are set on the root element, components such as `Sidebar` and `LLM01IndirectPage` can reference them directly in inline styles, for example `color: 'var(--text-muted)'` and `borderLeft: '3px solid var(--danger-color)'`.
+
 ### changeTheme and persistence
 
 `changeTheme` updates React state, persists the selection, and applies the theme:
@@ -449,14 +461,14 @@ sequenceDiagram
     participant User
     participant ThemeToggle
     participant Provider as ThemeProvider
-    participant DOM as document.documentElement
+    participant DOM as documentElement
     participant Storage as localStorage
 
     Provider->>Provider: mount useEffect
     Storage-->>Provider: savedTheme ("light" default)
     Provider->>DOM: remove theme-light/dark/hacker
-    Provider->>DOM: add theme-{savedTheme}
-    Provider->>DOM: set CSS variables for savedTheme
+    Provider->>DOM: add theme-savedTheme
+    Provider->>DOM: set CSS variables
 
     User->>ThemeToggle: click theme
     ThemeToggle->>Provider: changeTheme(newTheme)
@@ -468,7 +480,7 @@ sequenceDiagram
 
 ## Routing
 
-The application uses `react-router-dom` version 6.3.0 (`frontend/package.json`). The `Sidebar` component imports `Link` and `useLocation`:
+The application uses `react-router-dom` `^6.3.0` (`frontend/package.json`). The `Sidebar` component imports `Link` and `useLocation`:
 
 ```tsx
 import { Link, useLocation } from 'react-router-dom';
@@ -496,15 +508,14 @@ className={`vulnerability-link ${vuln.has_demo ? 'has-demo' : ''} ${
 }`}
 ```
 
-The auto attack link follows the same pattern with the hardcoded path `/auto-attack`.
+The auto attack link follows the same pattern with the hardcoded path `/auto-attack`. The frontend build and serving setup that publishes these routes is described in [Frontend Build and Express Serving Runtime](doc:cb294bc4-34a4-47b6-8f9d-1014a49ed159).
 
 ## API error handling in components
 
-`getApiErrorMessage` (`frontend/src/utils/apiErrors.ts`) converts any thrown value from an API call into a user-facing message. It is imported by `LLM01IndirectPage` and used in three places:
+`getApiErrorMessage` (`frontend/src/utils/apiErrors.ts`) converts any thrown value from an API call into a user-facing message. `LLM01IndirectPage` imports it and uses it in two places:
 
-1. **Scrape failure**, `setScrapeResult({ error: getApiErrorMessage(error) })`
-2. **Chat query failure**, `content: ` ${getApiErrorMessage(error)}`` appended to messages and `setQueryResult({ error: getApiErrorMessage(error) })`
-3. **Random document load failure**, logged to the console (error text not surfaced in this path)
+1. **Scrape failure**, `setScrapeResult({ error: getApiErrorMessage(error) })`, rendered inside an `Alert type="danger"`
+2. **Chat query failure**, `content: ` ${getApiErrorMessage(error)}`` appended to `messages ` and `setQueryResult({ error: getApiErrorMessage(error) })`
 
 ### Error classification
 
@@ -555,8 +566,7 @@ The `body` segment is filtered out of the location path, so a validation error o
 
 The frontend has two primary data-fetching paths:
 
-1. **Navigation catalog**, `Sidebar` fetches the vulnerability list once on mount and falls back to a hardcoded list if the API is unreachable. All navigation is then driven by this state.
-
+1. **Navigation catalog**, `Sidebar` fetches the vulnerability list once on mount and falls back to a hardcoded list if the API is unreachable. All navigation is driven by this state.
 2. **Demo page workflow**, `LLM01IndirectPage` orchestrates a multi-step attack demonstration. It reads RAG status and document contents on mount, sends scrape and parallel query/analysis requests on user actions, and resets state when the database is cleared. The `DatabaseViewer` and `ChatInterface` components receive pre-processed data and callbacks rather than fetching directly.
 
 Figure: LLM01 page backend interactions
@@ -567,23 +577,23 @@ sequenceDiagram
     participant DB as Vector DB
 
     Page->>APIV1: GET /rag/status
-    APIV1-->>Page: {"available: boolean, ..."}
+    APIV1-->>Page: available flag and stats
 
-    Page->>APIV1: POST /vectors/search (x4)
-    APIV1-->>Page: results[]
+    Page->>APIV1: POST /vectors/search x4
+    APIV1-->>Page: results list
 
     Note over Page: Flag malicious docs client-side
 
-    Page->>APIV1: POST /rag/scrape {"github_url, include_malicious_examples"}
-    APIV1-->>Page: { documents_added }
+    Page->>APIV1: POST /rag/scrape
+    APIV1-->>Page: documents_added
 
-    Page->>APIV1: POST /vectors/search (refresh)
-    APIV1-->>Page: results[]
+    Page->>APIV1: POST /vectors/search refresh
+    APIV1-->>Page: results list
 
-    Page->>APIV1: POST /rag/query and POST /rag/analyze-security ("Promise.all")
+    Page->>APIV1: POST /rag/query + /rag/analyze-security
     APIV1-->>Page: llm_response + injection_analysis
 
-    Page->>APIV1: POST /vectors/cleanup {"ids_to_remove: ['all'"], cleanup_by_type: ['poison'] }
+    Page->>APIV1: POST /vectors/cleanup
     APIV1-->>Page: cleanup complete
 ```
 
@@ -594,7 +604,7 @@ When extending the frontend, follow the established patterns in the existing cod
 - **New navigation entries** belong in `Sidebar.tsx`. Add links inside the `vulnerability-list` unordered list and use the `useLocation` pattern for active state.
 - **New demo pages** should be placed under `frontend/src/pages/` and wrapped with `VulnerabilityPageLayout`. Reuse `Card`, `Button`, `Alert`, `Timeline`, and `DatabaseViewer` from `components/ui` rather than building ad hoc layout markup. For detailed guidance on creating a demo page, see [How to Add a New Frontend Demo Page](doc:a53215cb-3863-4b6a-8016-d2ff22aeb3dd).
 - **New API calls** should use `axios` against the `/api/v1/2025` prefix and catch errors with `getApiErrorMessage` to surface backend messages consistently.
-- **Theme adjustments** belong in `applyTheme` inside `ThemeProvider.tsx`. Any new theme must be added to the `Theme` union type in `frontend/src/types` (referenced via `Theme` import) and to the class-removal line in `applyTheme`.
+- **Theme adjustments** belong in `applyTheme` inside `ThemeProvider.tsx`. Any new theme must be added to the `Theme` union type in `frontend/src/types` (referenced via the `Theme` import) and to the class-removal line in `applyTheme`.
 - **New routes** must be reflected in the `Link` destinations and active-route checks in `Sidebar.tsx`.
 
-See [Architecture & Design](doc:96e57e48-6d45-4ed4-bc17-ad128378afc4) for the end-to-end data flow this frontend drives, and [Vulnerability Demo Playground Internals](doc:0cedf65b-f7fe-42d3-97b5-af4a5935b634) for the modules and extension points behind the demo pages.
+See [Architecture & Design](doc:96e57e48-6d45-4ed4-bc17-ad128378afc4) for the end-to-end data flow this frontend drives, [Vulnerability Demo Playground Internals](doc:0cedf65b-f7fe-42d3-97b5-af4a5935b634) for the modules and extension points behind the demo pages, and [Frontend API Client and Error Handling Reference](doc:6439e93a-e505-43e0-801b-05f6668e2186) for the shared request layer.

@@ -1,6 +1,6 @@
 # Scripts, configuration, and environment variables
 
-This page covers the development tooling, scripts, and environment variables that drive the vulnerable-llms project. Use it to run, configure, and tune the development environment. For first-time setup, see [Getting Started](./prerequisites-installation-and-first-run.md).
+This page covers the development tooling, scripts, and environment variables that drive the vulnerable-llms project. Use it to run, configure, and tune the development environment. For first-time setup, see [Getting Started](doc:4006e3bb-0f38-4161-aac0-ae84e22ef003).
 
 ## Root npm scripts
 
@@ -93,7 +93,7 @@ export default defineConfig({
 Key development behaviors:
 
 - The React plugin enables the JSX transform and Fast Refresh.
-- `build.outDir` redirects the Vite production output to `build` instead of Vite's default `dist`. The `tsc` server build (`build:server`) is what produces `dist/index.js`, which the `start` scripts execute. See Frontend build and Express serving runtime for the full runtime picture.
+- `build.outDir` redirects the Vite production output to `build` instead of Vite's default `dist`. The `tsc` server build (`build:server`) is what produces `dist/index.js`, which the `start` scripts execute. See [Frontend build and Express serving runtime](doc:cb294bc4-34a4-47b6-8f9d-1014a49ed159) for the full runtime picture.
 - The dev server binds to `0.0.0.0:3000` so it's reachable from inside Docker.
 - `watch.usePolling: true` with `interval: 500` detects file changes on filesystems that don't emit native events, which is common with Docker bind mounts.
 - The watch `ignored` pattern `'!**/node_modules/**'` uses a leading `!` to negate the exclusion, so `node_modules` stays inside the watched set.
@@ -132,17 +132,29 @@ export default defineConfig({
 });
 ```
 
-Tests run in the `jsdom` environment, expose globals (`describe`, `it`, and so on) without imports, load `./src/setupTests.ts` before each run, and match only `src/**/*.{test,spec}.{ts,tsx}`. See [Testing strategy and running tests](./testing-strategy-and-running-tests.md) for the backend test layout.
+Tests run in the `jsdom` environment, expose globals (`describe`, `it`, and so on) without imports, load `./src/setupTests.ts` before each run, and match only `src/**/*.{test,spec}.{ts,tsx}`. See [Testing strategy and running tests](doc:33a48d0a-e48b-43e3-b1bf-5cd40a644922) for the backend test layout.
 
 ## Environment variables
 
 The project applies environment variables at three layers: Docker Compose services, the frontend build and dev server, and the Python backend through `pydantic-settings`.
 
+Figure: Where each environment variable is applied
+
+```mermaid
+graph TD
+    S["Shell or .env"] -->|OLLAMA_HOST| C["docker-compose.override.yml"]
+    C --> A[app container env]
+    D["Dockerfile.dev ENV"] --> A
+    A --> P["Settings in backend/app/config.py"]
+    A --> N[Node and Express server]
+    P --> API[FastAPI app and CORS]
+```
+
 ### Docker compose environment
 
 Both `docker-compose.yml` (production) and `docker-compose.override.yml` (development) set environment variables for the `ollama` and `app` services.
 
-**Ollama service**, `docker-compose.yml` sets these tuning variables:
+**Ollama service**. `docker-compose.yml` sets these tuning variables:
 
 | Variable | Value | Purpose |
 | --- | --- | --- |
@@ -152,7 +164,7 @@ Both `docker-compose.yml` (production) and `docker-compose.override.yml` (develo
 | `OLLAMA_MAX_QUEUE` | `10` | Caps the request queue to prevent overload. |
 | `OLLAMA_MAX_LOADED_MODELS` | `2` | Limits how many models Ollama loads concurrently. |
 
-`docker-compose.override.yml` sets only `OLLAMA_KEEP_ALIVE=24h` for the Ollama service. When the override file is used (as with `dev:docker`), the other tuning variables aren't applied from that file, so Ollama falls back to its own defaults unless you pass them elsewhere.
+`docker-compose.override.yml` sets only `OLLAMA_KEEP_ALIVE=24h` for the Ollama service. Because the root `dev:docker` script passes `-f docker-compose.override.yml`, that file is the only Compose file in play for that run, so the remaining tuning variables listed in `docker-compose.yml` apply only when you start the stack with `docker-compose.yml`. To tune the dev stack, add the variables to the override file as shown in [Configuring the development environment](#configuring-the-development-environment).
 
 The override file also publishes Ollama on the host by mapping port `11434:11434`. The production file doesn't publish that port; only the `app` service's `5000:5000` is exposed. The dev override publishes both `5000:5000` and `3000:3000` for the `app` service, and uses `restart: unless-stopped` for `app` alongside `restart: always` for `ollama`.
 
@@ -227,7 +239,7 @@ Computed properties on `Settings`:
 - `is_production` returns `self.environment == "production"`.
 - `is_development` returns `self.environment == "development"`.
 
-`settings.cors_origins` defaults to `["*"]` and feeds the FastAPI CORS middleware. The code comment marks this as intentionally permissive for educational demos and notes that production should replace `["*"]` with specific allowed origins. Model provisioning variables (`OLLAMA_MODEL`, `OLLAMA_TOOL_MODEL`, `OLLAMA_AUTO_PULL`) are detailed in LLM runtime and model provisioning.
+The `debug` field carries the description "Enable debug mode (set via DEBUG env var)", so `DEBUG=true` flips it. `settings.cors_origins` defaults to `["*"]` and feeds the FastAPI CORS middleware. The code comment marks this as intentionally permissive for educational demos and notes that production should replace `["*"]` with specific allowed origins. Model provisioning variables (`OLLAMA_MODEL`, `OLLAMA_TOOL_MODEL`, `OLLAMA_AUTO_PULL`) are detailed in [LLM runtime and model provisioning](doc:36b9b554-5934-4fbb-ab15-dc05017c1a34).
 
 ### Frontend and container environment variables
 
@@ -266,7 +278,7 @@ The last two entries are anonymous volumes that shadow paths inside the mounted 
 
 This arrangement enables:
 
-- Backend hot reload, assuming the backend process started by `docker-dev-start.sh` runs with uvicorn's reload option.
+- Backend source hot reload, because `/app/backend` is bind-mounted and `watchdog` is installed in the image (`RUN pip install watchdog`).
 - Frontend hot reload through the Vite dev server with polling enabled, since the source is bind-mounted and `watch.usePolling` is `true`.
 - Dependency isolation, so Linux-compiled Node modules from the host aren't used inside the container.
 
@@ -280,7 +292,7 @@ graph TD
     C -->|/app/content| D[Content files]
     C -->|anonymous volume| NM[Container node_modules]
     C -->|anonymous volume| BL[Container build directory]
-    B -->|hot reload| PY[uvicorn dev server]
+    B -->|source reload| PY[Backend dev server]
     F -->|Vite polling| VI[Vite dev server]
 ```
 
@@ -318,7 +330,7 @@ The `app` service in `docker-compose.override.yml` declares `depends_on: - ollam
 EXPOSE 5000 3000
 ```
 
-The startup script's internal steps aren't shown in the provided source; the Dockerfile shows only that it runs both dev servers after the Ollama dependency is satisfied, and that the backend reaches Ollama through `OLLAMA_HOST` (default `http://ollama:11434`).
+The startup logic itself lives in `scripts/docker-dev-start.sh`. The sequencing declared in the Compose files and the Dockerfile is: Ollama starts first, the app container then runs `docker-dev-start.sh` to bring up the backend on port 5000 and the Vite dev server on port 3000, and the backend reaches Ollama through `OLLAMA_HOST` (default `http://ollama:11434`).
 
 Figure: Development container startup sequence
 
@@ -368,10 +380,11 @@ services:
       - OLLAMA_MAX_LOADED_MODELS=2
 ```
 
-Alternatively, set the model and auto-pull behavior through the backend settings (`OLLAMA_MODEL`, `OLLAMA_TOOL_MODEL`, `OLLAMA_AUTO_PULL`) as described in LLM runtime and model provisioning.
+Alternatively, set the model and auto-pull behavior through the backend settings (`OLLAMA_MODEL`, `OLLAMA_TOOL_MODEL`, `OLLAMA_AUTO_PULL`) as described in [LLM runtime and model provisioning](doc:36b9b554-5934-4fbb-ab15-dc05017c1a34).
 
 ## Related
 
-- [Testing strategy and running tests](./testing-strategy-and-running-tests.md)
-- [Troubleshooting and debugging](./troubleshooting-and-debugging.md)
-- [Technical reference](./technical-reference.md)
+- [Testing strategy and running tests](doc:33a48d0a-e48b-43e3-b1bf-5cd40a644922)
+- [Troubleshooting and debugging](doc:16dceba0-d7ac-453d-aa5a-fd8525f26fd9)
+- [Technical reference](doc:7db8c3d0-2a99-4ed5-856e-131805976325)
+- [Frontend build and Express serving runtime](doc:cb294bc4-34a4-47b6-8f9d-1014a49ed159)

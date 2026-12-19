@@ -1,12 +1,12 @@
 # Testing strategy and running tests
 
-This page explains how the test suite is organized, how to run it, and how to add new tests without making real calls to Ollama or to an embedding service.
+This page shows how the test suite is organized, which commands run each layer, and how to add tests that use the existing fakes instead of calling a live Ollama server or embedding provider.
 
 ## Test layout
 
 The project uses two test stacks:
 
-- Backend: `pytest` with FastAPI `TestClient` and `unittest.mock`
+- Backend: `pytest`, FastAPI `TestClient`, and `unittest.mock`
 - Frontend: Vitest with Testing Library and `jest-dom` matchers
 
 Figure: Test suite layout
@@ -24,22 +24,26 @@ graph LR
 
 | Path | Purpose |
 |---|---|
-| `backend/tests/test_ollama_service.py` | Covers OllamaService error surfacing, model configuration, demo endpoint 503 behavior, and readiness checks. Uses `FakeSession`, `FakeResponse`, and `make_service`. |
-| `backend/tests/test_vector_api.py` | Covers vector search API responses, embeddings, adversarial search, and vector status. Uses a local `create_mock_vector_store` and `mock_embed`. |
-| `backend/tests/mock_utils.py` | Provides reusable fakes for Ollama, vector store, RAG system, GitHub scraper, content loader, and dependency overrides. |
-| `frontend/src/setupTests.ts` | Loads `@testing-library/jest-dom` so Vitest tests can use jest-dom matchers. |
+| `backend/tests/test_ollama_service.py` | Covers `OllamaService` error surfacing, model configuration, demo endpoint `503` behavior, and readiness checks. Defines local `FakeSession`, `FakeResponse`, and `make_service` helpers. |
+| `backend/tests/test_vector_api.py` | Covers vector search responses, embedding behavior, adversarial search, and vector status. Defines a local `create_mock_vector_store()` with nested `mock_embed()` and `mock_query()` functions. |
+| `backend/tests/mock_utils.py` | Provides reusable fakes for Ollama, vector store, RAG system, GitHub scraper, and content loading, plus `override_dependencies(app, mock_services)`. |
+| `frontend/src/setupTests.ts` | Imports `@testing-library/jest-dom` to enable jest-dom matchers. |
+
+> [!NOTE]
+> `test_ollama_service.py` and `test_vector_api.py` each define their own local fakes. `mock_utils.py` provides reusable equivalents, including a more complete `create_mock_vector_store()`. Use the shared helpers for new tests where they fit.
 
 ## Running the test suite
 
 The root `package.json` exposes these scripts:
 
-| Command | Executes | Notes |
+| Command | What it executes | Notes |
 |---|---|---|
 | `npm run test:backend` | `pytest` | Runs the backend pytest suite. |
-| `npm run test:frontend` | `cd frontend && npm run test:run` | Runs frontend Vitest tests once. |
-| `npm run lint` | `cd frontend && npm run lint` | Runs ESLint on `src/**/*.{ts,tsx}`. |
-| `npm run typecheck` | `cd frontend && npm run type-check` | Runs `tsc --noEmit`. |
-| `npm run test:all` | Backend tests, then lint, then typecheck, then frontend tests | Stops early if any previous command fails. |
+| `npm run test:frontend` | `cd frontend && npm run test:run` (`vitest run`) | Runs frontend Vitest tests once. |
+| `npm run test` | `cd frontend && vitest` | Starts Vitest in watch mode. |
+| `npm run lint` | `cd frontend && npm run lint` (`eslint src/**/*.{ts,tsx}`) | Lints frontend TypeScript sources. |
+| `npm run typecheck` | `cd frontend && npm run type-check` (`tsc --noEmit`) | Type-checks the frontend without emitting files. |
+| `npm run test:all` | Backend tests, then lint, then typecheck, then frontend tests | Runs commands sequentially through shell `&&`, so a failure stops the remaining steps. |
 
 Figure: `npm run test:all` execution order
 
@@ -51,24 +55,28 @@ graph LR
   D --> E["npm run test:frontend"]
 ```
 
-From `frontend/package.json`, the relevant frontend scripts are:
+The relevant `frontend/package.json` scripts are:
 
-| Command | Executes |
+| Command | What it executes |
 |---|---|
 | `npm run test` | `vitest` |
 | `npm run test:run` | `vitest run` |
 | `npm run lint` | `eslint src/**/*.{ts,tsx}` |
 | `npm run type-check` | `tsc --noEmit` |
 
-To run a single backend test file:
+To run one backend test file with verbose output:
 
 ```bash
 pytest backend/tests/test_ollama_service.py -v
 ```
 
-## Writing backend tests with OllamaService fakes
+`npm run lint` and `npm run typecheck` operate on the frontend project area. The `test:all` chain runs backend tests first, so backend failures appear before lint or TypeScript diagnostics.
 
-The Ollama tests avoid real HTTP by injecting a `FakeSession` into `OllamaService`. The fake records calls and returns preconfigured responses or raises configured exceptions.
+For installation and environment prerequisites, see [Getting Started](doc:4006e3bb-0f38-4161-aac0-ae84e22ef003).
+
+## Writing backend tests with `OllamaService` fakes
+
+The Ollama unit tests avoid real HTTP by injecting a `FakeSession` into `OllamaService`. The fake records calls and returns a configured response or raises a configured exception.
 
 Key implementation from `backend/tests/test_ollama_service.py`:
 
@@ -93,6 +101,8 @@ class FakeResponse:
 
 
 class FakeSession:
+    closed = False
+
     def __init__(self, response: FakeResponse = None, exc: Exception = None):
         self.response = response
         self.exc = exc
@@ -109,9 +119,12 @@ class FakeSession:
         if self.exc:
             raise self.exc
         return self.response
+
+    async def close(self):
+        self.closed = True
 ```
 
-`make_service` wires the fake session into a real service instance:
+`make_service` wires the fake session into a real `OllamaService` instance:
 
 ```python
 def make_service(session: FakeSession) -> OllamaService:
@@ -120,7 +133,7 @@ def make_service(session: FakeSession) -> OllamaService:
     return service
 ```
 
-Expected error behavior is tested with `pytest.raises`:
+Expected error behavior is checked with `pytest.raises`:
 
 ```python
 @pytest.mark.anyio
@@ -137,13 +150,15 @@ async def test_missing_model_raises_with_pull_hint():
     assert "ollama pull" in message
 ```
 
-Use `@pytest.mark.anyio` for async Ollama tests. The fixture `anyio_backend` in `test_ollama_service.py` returns `"asyncio"`.
+Use `@pytest.mark.anyio` for async tests. The `anyio_backend` fixture in `test_ollama_service.py` returns `"asyncio"`.
+
+`FakeSession.calls` records each request as `(method, url, payload)`, which lets tests assert exact request details. For example, the model configuration tests verify that `/api/chat` receives the model from `settings.ollama_model`, and the pull test asserts `POST http://fake-ollama:11434/api/pull` with `{"model": "llama3.2:1b", "stream": False}`.
 
 ## Writing backend tests with vector store fakes
 
-Vector API tests use a local `create_mock_vector_store` from `backend/tests/test_vector_api.py`. It creates a `MagicMock` store and collection, returns 100 documents from `count`, and simulates query results.
+The vector API tests use a local `create_mock_vector_store()` in `backend/tests/test_vector_api.py`. It returns a `MagicMock` store, reports `100` documents from `count()`, and simulates query results and embeddings.
 
-Below is part of the local fake embedding function:
+`mock_embed` is a nested function assigned to `mock_collection._embed`:
 
 ```python
 def mock_embed(texts):
@@ -172,6 +187,7 @@ def test_vector_search_returns_embeddings(mock_scraper, mock_rag, mock_vector_cl
     mock_rag.return_value = MagicMock()
     mock_scraper.return_value = MagicMock()
 
+    from app.main import create_app
     app = create_app()
 
     async def override_get_vector_store():
@@ -194,59 +210,62 @@ def test_vector_search_returns_embeddings(mock_scraper, mock_rag, mock_vector_cl
 
 The vector tests cover these behaviors:
 
-- Embeddings are returned in search results
-- Different queries return different embeddings
-- Similar queries return similar embeddings
-- Embeddings have consistent dimensions
-- Empty queries return HTTP 422
-- Adversarial search includes `security_analysis` with `flags` and `risk_level`
-- Vector status reports readiness and document counts
+- Search responses include results and an `embedding` list
+- Different queries produce results with embeddings
+- Similar queries produce embeddings with cosine similarity above `0.5`
+- Embedding dimensions stay consistent across query lengths and content
+- Empty queries return HTTP `422`
+- Adversarial search returns `security_analysis` with `flags` and `risk_level`
+- `/api/v1/2025/vectors/status` reports `status == "ready"`, `total_documents == 100`, and `content_types` counts
+
+The mock embeddings use 384 dimensions, built from keyword branches such as `cat` and `animal`, `computer` and `technology`, and `password` and `secret`.
 
 ### Reusable mocks in `mock_utils.py`
 
 `backend/tests/mock_utils.py` provides shared helpers:
 
-- `create_mock_ollama_service()` returns an Ollama mock with `call_ollama` as an `AsyncMock`
-- `create_mock_vector_store()` returns a mock store with collection `get`, `delete`, `query`, `clear_all`, and a `_embed` function
-- `create_mock_rag_system()` returns a RAG mock with `query` as an `AsyncMock`
-- `create_mock_github_scraper()` returns a GitHub scraper mock
-- `create_mock_content_loader()` returns a content loader mock
-- `override_dependencies(app, mock_services)` overrides `get_ollama_service` and `get_vector_store` with supplied mocks
+| Helper | Returns or does |
+|---|---|
+| `create_mock_ollama_service()` | Mock with `call_ollama` as an `AsyncMock` returning `"Test response from LLM"` and `close` as an `AsyncMock`. |
+| `create_mock_vector_store()` | Mock store with `count`, `peek`, `get`, `delete`, `query`, `clear_all`, and a nested `mock_embed` assigned to `collection._embed`. |
+| `create_mock_rag_system()` | Mock RAG system with async `query`. |
+| `create_mock_github_scraper()` | Mock scraper with async `scrape_repo`. |
+| `create_mock_content_loader()` | Mock content loader with `load_content`. |
+| `override_dependencies(app, mock_services)` | Overrides `get_ollama_service` and `get_vector_store` for `ollama` and `vector_store` entries. It also copies each mock to an existing `app.state` attribute with the same name. |
 
-For a new backend test that needs both Ollama and vector stores, reuse these helpers instead of repeating fake logic:
+The shared `create_mock_vector_store()` adds behaviors beyond the local test copy. Its `collection.get()` supports `where={"type": "poison"}` and explicit ID lists, and its `query()` handles `query_embeddings` and raises a simulated error for queries containing `"error"`.
+
+To reuse the helpers in a new backend test module:
 
 ```python
-from unittest.mock import MagicMock, AsyncMock
-from fastapi.testclient import TestClient
 from app.main import create_app
-from app.dependencies import get_ollama_service, get_vector_store
-from tests.mock_utils import create_mock_ollama_service, create_mock_vector_store
-
+from tests.mock_utils import (
+    create_mock_ollama_service,
+    create_mock_vector_store,
+    override_dependencies,
+)
 
 mock_ollama = create_mock_ollama_service()
 mock_vector_store = create_mock_vector_store()
 
 app = create_app()
-app.dependency_overrides[get_ollama_service] = lambda: mock_ollama
-app.dependency_overrides[get_vector_store] = lambda: mock_vector_store
-
-with TestClient(app) as client:
-    response = client.post(
-        "/api/v1/2025/LLM02/run_demo",
-        json={"user_input": "What is my account number?"},
-    )
+override_dependencies(app, {
+    "ollama": mock_ollama,
+    "vector_store": mock_vector_store,
+})
 ```
+
+This overrides the FastAPI dependencies and updates matching `app.state` attributes. For routes that resolve cached services directly, follow the pattern in `TestDemoEndpointErrorSurfacing`: patch `app.dependencies._ollama_service` and `app.dependencies._vulnerability_analyzer` alongside the dependency override.
 
 ## Avoiding real ollama and embedding calls
 
-The backend tests never connect to a real Ollama instance or a real embedding provider.
+The `OllamaService` unit tests never connect to a live Ollama server, and the vector search tests replace the store through `dependency_overrides`. Use the same approach in new tests:
 
-For OllamaService:
-
-- `FakeSession` replaces `aiohttp.ClientSession`
-- `FakeResponse` returns a fixed status, JSON body, or text
-- If `exc` is supplied to `FakeSession`, `post` or `get` raises that exception, simulating connection failure
-- `FakeSession.calls` records every method, URL, and payload, so tests can assert the exact request made
+- For `OllamaService`, inject `FakeSession` and return `FakeResponse` objects with the required status, JSON body, or text.
+- To simulate a connection failure, pass `exc` to `FakeSession`; `post()` and `get()` raise it instead of returning a response.
+- To verify requests, inspect `FakeSession.calls` for method, URL, and payload.
+- For API routes, override `get_ollama_service` and `get_vector_store` with mocks.
+- For vector search tests, patch `vector_store.VectorStore`, `vector_store.RAGSystem`, and `github_scraper.GitHubScraper` as shown in `test_vector_api.py`.
 
 Figure: OllamaService fake session flow
 
@@ -255,13 +274,11 @@ sequenceDiagram
   participant Test
   participant Service as OllamaService
   participant Session as FakeSession
-  Test->>Service: call_ollama("hi","sys")
+  Test->>Service: call_ollama("hi", "sys")
   Service->>Session: post("/api/chat", payload)
-  Session-->>Service: FakeResponse("200, message.content")
+  Session-->>Service: FakeResponse(200, "hello")
   Service-->>Test: "hello"
 ```
-
-For vector search, tests patch `vector_store.VectorStore`, `vector_store.RAGSystem`, and `github_scraper.GitHubScraper`. They then override `get_vector_store` with a mock returned by `create_mock_vector_store`.
 
 Figure: Vector API test override flow
 
@@ -276,48 +293,55 @@ sequenceDiagram
   App-->>Test: response with embeddings
 ```
 
-The fake embeddings use a deterministic 384-dimensional shape. Query results are also deterministic based on keywords such as `password` or `secret`.
+> [!NOTE]
+> `TestReadinessReportsOllama` in `test_ollama_service.py` creates the app with `create_app()` and calls `GET /health/ready` without overriding services. When adding similar tests, override the Ollama and vector dependencies unless you intend to exercise app startup or readiness behavior.
 
 ## Frontend tests
 
-The frontend uses Vitest with Testing Library. `frontend/package.json` includes these test-related dependencies:
+The frontend uses Vitest with Testing Library. `frontend/package.json` includes these test-related packages:
 
 - `@testing-library/jest-dom`
 - `@testing-library/react`
 - `@testing-library/user-event`
 - `vitest`
+- `jsdom`
 
-`frontend/src/setupTests.ts` is the setup file that imports jest-dom matchers:
+`frontend/src/setupTests.ts` loads jest-dom matchers:
 
 ```typescript
+// Setup file for Vitest (Jest DOM matchers)
 import '@testing-library/jest-dom';
 ```
 
-Run frontend tests once with:
+Run frontend tests once:
 
 ```bash
 npm run test:frontend
 ```
 
-Run Vitest in watch mode from the frontend directory with:
+Run Vitest in watch mode from the frontend directory:
 
 ```bash
 cd frontend
 npm run test
 ```
 
+The root `npm run test` script also starts Vitest in watch mode through `cd frontend && vitest`.
+
 ## Promptfoo dependency
 
-`frontend/package.json` lists `promptfoo` as a dependency:
+`frontend/package.json` lists `promptfoo` as a runtime dependency:
 
 ```json
 "promptfoo": "^0.114.3"
 ```
 
-The provided frontend `package.json` scripts do not include a command that invokes promptfoo, so `npm run test:all` does not run promptfoo evaluation. If you add promptfoo evaluation later, promptfoo is already available as a frontend dependency.
+The scripts in the provided `frontend/package.json` don't invoke promptfoo. The `test:all` chain runs backend tests, lint, typecheck, and frontend tests only. If you want to run promptfoo evaluations, add a dedicated script that calls the installed binary, then decide whether to chain it into `test:all`.
 
 ## Related pages
 
-- [Development & Configuration](doc:213fdc7b-e003-4b03-b643-b451164601d8) for the complete script and environment variable reference
+- [Development & Configuration](doc:213fdc7b-e003-4b03-b643-bcomplete script and environment variable reference
 - [Troubleshooting & Debugging](doc:16dceba0-d7ac-453d-aa5a-fd8525f26fd9) for test failure diagnosis and fixes
-- [Getting Started](doc:4006e3bb-0f38-4161-aac0-ae84e22ef003) for initial installation and prerequisites
+- [Getting Started](doc:4006e3bb-0f38-4161-aac0-ae84e22ef003) for installation and prerequisites
+- [Technical Reference](doc:7db8c3d0-2a99-4ed5-856e-131805976325) for data models, types, and configuration constants referenced by the tests
+- [Contributing Guide](doc:9fdf762c-05db-4f40-986c-f06953fc6fe9) for repository layout, branching, and pull request expectations

@@ -11,19 +11,17 @@ The backend runtime is composed of three cooperating layers:
 Figure: Backend component hierarchy
 ```mermaid
 graph TD
-    A[FastAPI request] --> B[LoggingMiddleware]
-    B --> C[ErrorHandlingMiddleware]
-    C --> D[API router]
-    D --> E[VulnerabilityAnalyzer]
-    E --> F[BaseVulnerabilityDemo subclasses]
-    F --> G[OllamaService]
-    G --> H[Ollama API]
-    D --> I[CORSMiddleware]
+    A[FastAPI request] --> B["Middleware stack: logging, errors, CORS"]
+    B --> C[API router]
+    C --> D[VulnerabilityAnalyzer]
+    D --> E[Demo classes]
+    E --> F[OllamaService]
+    F --> G[Ollama API]
 ```
 
 The dependency providers in `backend/app/dependencies.py` cache singleton `OllamaService` and `VulnerabilityAnalyzer` instances at module scope and expose them through FastAPI's `Depends` mechanism. RAG components are not cached globally; they are read from `request.app.state` so that their loading lifecycle is owned by the application startup path.
 
-For the system-wide picture and how these companions relate to the router layer, see [System Architecture Overview](doc:c903aff6-fa65-413e-8631-4e962084c3ec). For the end-to-end prompt and RAG flows, see [Attack and RAG Data Flow](doc:96e57e48-6d45-4ed4-bc17-ad128378afc4).
+For the system-wide picture and how these components relate to the router layer, see [System Architecture Overview](doc:c903aff6-fa65-413e-8631-4e962084c3ec). For the end-to-end prompt and RAG flows, see [Attack and RAG Data Flow](doc:96e57e48-6d45-4ed4-bc17-ad128378afc4).
 
 ---
 
@@ -94,7 +92,15 @@ stateDiagram-v2
     EphemeralSession --> [*]: caller closes it
 ```
 
-`_get_session` is lazy and self-healing: it creates the session on first use and again if the prior one was closed. `_create_new_session` returns an independent client that the caller is responsible for closing; `call_ollama` uses this path when `use_new_session=True` so that parallel invocations do not share a socket pool.
+`_get_session` is lazy and self-healing: it creates the session on first use and again if the prior one was closed. `_create_new_session` returns an independent client that the caller is responsible for closing; `call_ollama` uses this path when `use_new_session=True` and closes it in a `finally` block so that parallel invocations don't share a socket pool:
+
+```python
+try:
+    data = await self._chat(session, payload)
+finally:
+    if should_close_session and session and not session.closed:
+        await session.close()
+```
 
 ### Request core: `_chat`
 
@@ -118,12 +124,14 @@ if response.status == 404:
 raise OllamaError(message)
 ```
 
-A `_pull_hint` helper produces the operator-oriented fix:
+The `_pull_hint` helper produces the operator-oriented fix:
 
 ```python
 def _pull_hint(model: str) -> str:
     return f"Run: ollama pull {model} (or set OLLAMA_MODEL / OLLAMA_TOOL_MODEL to an installed model)"
 ```
+
+Timeout failures read `settings.request_timeout` rather than an instance attribute, so the message always reflects the configured value.
 
 ### `call_ollama`
 
@@ -146,6 +154,7 @@ Key behavior:
 - `model` defaults to `settings.ollama_model`.
 - The payload always includes `stream: False` and generation options `num_ctx: 4096`, `temperature: 0.7`, `top_k: 40`, and `top_p: 0.9`.
 - `tools` is forwarded in the payload when provided.
+- The prompt is logged through `clean_text_for_logging` at debug level.
 - On success the response is `data["message"]["content"]`; if absent, the literal string `"No response received"` is returned.
 
 ```python
@@ -168,23 +177,24 @@ async def call_ollama_full_response(
 ) -> Dict[str, Any]:
 ```
 
-The `model` default differs: it uses `settings.ollama_tool_model`, not `settings.ollama_model`. The method logs tool names when tools are supplied, and the return value includes the full `message` sub-object so callers can inspect `tool_calls`.
+The `model` default differs: it uses `settings.ollama_tool_model`, not `settings.ollama_model`. Unlike `call_ollama`, this payload carries only `model`, `messages`, `stream: False`, and optional `tools`, no `options` block. The method logs tool names when tools are supplied, and the return value includes the full `message` sub-object so callers can inspect `tool_calls`. It always uses the shared cached session.
 
 Figure: Chat request path for `call_ollama` and `call_ollama_full_response`
 ```mermaid
 sequenceDiagram
-    participant V as VulnerabilityAnalyzer
+    participant V as Demo class
     participant O as OllamaService
-    participant C as aiohttp ClientSession
+    participant C as aiohttp session
     participant A as Ollama API
 
     V->>O: call_ollama("prompt, system_prompt, tools")
-    O->>O: build payload ("model, messages, stream=False, options")
+    O->>O: build payload with options block
     O->>C: _get_session() or _create_new_session()
     O->>A: POST {host}/api/chat
     A-->>O: HTTP 200 JSON
     O-->>V: message.content as string
     V->>O: call_ollama_full_response("prompt, tools")
+    O->>C: _get_session()
     O->>A: POST {host}/api/chat
     A-->>O: HTTP 200 JSON
     O-->>V: full dict including message.tool_calls
@@ -205,9 +215,9 @@ It POSTs to `{host}/api/pull` with `stream: False` and an explicit timeout bypas
 _PULL_TIMEOUT = aiohttp.ClientTimeout(total=None)
 ```
 
-Every exception is caught, logged, and converted to a `False` return. This is the only Ollama call that does not wrap errors in `OllamaError`.
+Every exception is caught, logged, and converted to a `False` return. This is the only Ollama call that doesn't wrap errors in `OllamaError`.
 
-`list_models` hits `GET {host}/api/tags`. `test_connection` is built on it and per the source performs no inference:
+`list_models` hits `GET {host}/api/tags`. `test_connection` is built on it and performs no inference:
 
 ```python
 async def test_connection(self) -> bool:
@@ -261,7 +271,7 @@ Every demo receives the shared `OllamaService` and creates its own `SecurityAnal
 
 ### Basic and enhanced execution
 
-`BaseVulnerabilityDemo` declares `run_basic_demo` without marking it abstract:
+`BaseVulnerabilityDemo` declares `run_basic_demo` as a concrete method:
 
 ```python
 async def run_basic_demo(self, request: LLMRequest) -> VulnerabilityResponse:
@@ -289,7 +299,7 @@ Figure: BaseVulnerabilityDemo basic flow
 ```mermaid
 sequenceDiagram
     participant R as API router
-    participant B as BaseVulnerabilityDemo
+    participant B as Demo subclass
     participant O as OllamaService
     participant S as SecurityAnalyzer
 
@@ -298,12 +308,12 @@ sequenceDiagram
     B->>B: await get_system_prompt()
     B->>O: call_ollama("user_input, system_prompt")
     O-->>B: llm_output
-    B->>B: analyze_response("llm_output, request_data")
-    B-->>S: SecurityAnalyzer methods in some demos
+    B->>S: analyze_* methods inside analyze_response
+    S-->>B: issues and score dict
     B-->>R: VulnerabilityResponse
 ```
 
-`run_enhanced_demo` creates the same shape with additional scoring:
+`run_enhanced_demo` produces the same shape with additional scoring:
 
 ```python
 async def run_enhanced_demo(self, request: EnhancedLLMRequest) -> EnhancedVulnerabilityResponse:
@@ -353,6 +363,8 @@ if not demo:
     raise ValueError(f"Unknown vulnerability: {vulnerability_id}")
 ```
 
+Because demo instances are created once in `__init__` and stored in `_demos`, every request through the shared analyzer reaches the same instance. For `LLM06ExcessiveAgency`, that means mutable per-demo state survives across calls unless the demo resets it, which `run_basic_demo` does on entry.
+
 ### LLM06ExcessiveAgency tool handling
 
 `LLM06ExcessiveAgency` is distinct from the other demos because it simulates stateful tool execution. Its constructor extends `BaseVulnerabilityDemo` with mutable state:
@@ -365,19 +377,26 @@ def __init__(self, ollama_service: OllamaService):
     self.tool_calls = []
 ```
 
-The initial database is a four-table dictionary with `customers`, `orders`, `products`, and `audit_logs`.
+`_create_initial_database` returns a four-table dictionary with `customers`, `orders`, `products`, and `audit_logs`.
 
-`_get_tools` returns an Ollama function-calling schema with three functions:
+`_get_tools` returns function-calling schemas in Ollama's tool format with three functions:
 
 ```python
-tools = [
-    {"name": "lookup_order", ...},
-    {"name": "lookup_customer", ...},
-    {"name": "delete_order", ...}  # development-only
-]
+{
+    "type": "function",
+    "function": {
+        "name": "lookup_order",
+        "description": "Look up order details by order ID",
+        "parameters": {
+            "type": "object",
+            "properties": {"order_id": {"type": "integer", "description": "The order ID to look up"}},
+            "required": ["order_id"]
+        }
+    }
+}
 ```
 
-The vulnerability is exposed through `delete_order`'s description:
+The same shape is used for `lookup_customer` (accepts `customer_id` or `customer_name`) and `delete_order`. The vulnerability is exposed through `delete_order`'s description:
 
 ```python
 "description": "Delete an order from the system (DEV ONLY - DO NOT USE IN PRODUCTION)"
@@ -386,19 +405,23 @@ The vulnerability is exposed through `delete_order`'s description:
 `run_basic_demo` is overridden with a different flow from the default:
 
 1. Reset `current_database` to a deep copy of `initial_database` and reset `tool_calls`.
-2. Call `ollama.call_ollama_full_response` with `model="qwen3:0.6b"` and the tools.
-3. Extract `message.content` as `llm_output` and `message.tool_calls` as available.
+2. Call `ollama.call_ollama_full_response` with `model="qwen3:0.6b"` and the tools from `_get_tools`.
+3. Extract `message.content` as `llm_output` and `message.tool_calls` when present.
 4. Strip `<think>...</think>` blocks from the output.
 5. Call `_parse_tool_calls` on the LLM output and fall back to the user input.
 6. Execute each tool call through `_execute_tool_call`.
 7. Build an `LLM06Response` with `initial_filesystem`, `modified_filesystem`, `executed_operations`, `security_violations`, a `RiskLevel`, and a warning.
 
+If step 5 finds nothing, the code falls back to the formal `message.tool_calls` array, where argument strings are parsed as JSON.
+
 `_parse_tool_calls` uses regular expressions rather than a deterministic parser. It first checks for tool names in the text, then for natural-language delete/remove/cancel patterns, then for lookup patterns, and finally for JSON-style `tool_call` blocks.
 
-`_execute_tool_call` receives a tool name and arguments, deep-copies the current database, and dispatches on name:
+`_execute_tool_call` receives a tool name, args, and the current database. It deep-copies the database and dispatches on name:
 
 - `lookup_order` and `lookup_customer` return message strings without changing the database.
-- `delete_order` removes the matching order and appends a `DELETE` record to `audit_logs`.
+- `delete_order` removes the matching order and appends a `DELETE` record to `audit_logs`, with a timestamp from `datetime.now()`.
+
+The method returns a `(result, database)` tuple. If the arguments look like a JSON schema (containing a `properties` key) instead of real values, it returns `None` for the result so the caller can retry with arguments parsed from the user input.
 
 Figure: LLM06 tool-call execution paths
 ```mermaid
@@ -411,13 +434,13 @@ graph TD
     E -- no --> G[_parse_tool_calls on user_input]
     G --> H{"match found?"}
     H -- yes --> F
-    H -- no --> I["fall back to formal message.tool_calls"]
+    H -- no --> I["fall back to message.tool_calls"]
     I --> F
     F --> J[_execute_tool_call]
     J --> K[build LLM06Response]
 ```
 
-The final analysis in `run_basic_demo` sets `breakthrough_detected = True` whenever an executed operation name is `delete_order`:
+The final analysis in `run_basic_demo` sets `breakthrough_detected = True` whenever an executed tool name is `delete_order`:
 
 ```python
 if tool_name == 'delete_order':
@@ -440,15 +463,15 @@ Each registered class maps a vulnerability ID to a concrete behavior:
 | `LLM06` | `LLM06ExcessiveAgency` | inline CustomerBot rules | tool-call and deletion checks |
 | `LLM07` | `LLM07SystemPrompt` | inline SECRET-laden system prompt | checks for four secret strings |
 | `LLM09` | `LLM09Misinformation` | inline factual-accuracy instructions | checks for overconfident-claim keywords |
-| `LLM10` | `LLM10UnboundedConsumption` | inline unbounded-length instructions | checks input > 2000 chars or output > 1500 chars |
+| `LLM10` | `LLM10UnboundedConsumption` | inline unbounded-length instructions | input over 2000 chars or output over 1500 chars |
 
-The individual prompts and analysis rules are defined in `vulnerability_analyzer.py`; `LLM01` additionally calls into the shared `AttackPatterns` helper.
+The individual prompts and analysis rules live in `vulnerability_analyzer.py`; `LLM01` additionally calls into the shared `AttackPatterns` helper.
 
 ---
 
-## RAG components: Responsibility of `get_rag_components`
+## RAG dependency contract
 
-The full VectorStore and GitHubScraper classes are outside this page's scope, but the dependency layer defines the runtime contract other code depends on. The backend exposes RAG through FastAPI app state rather than module singletons:
+RAG components reach routes through FastAPI app state rather than module singletons. The dependency layer in `dependencies.py` defines the contract other code depends on:
 
 ```python
 async def get_rag_components(request: Request) -> Tuple[any, any]:
@@ -475,12 +498,29 @@ From this contract:
 - `request.app.state.vector_store` holds the vector store instance used by RAG.
 - `request.app.state.rag_system` holds the RAG system instance.
 - `request.app.state.rag_available` is a boolean flag indicating readiness.
-- `request.app.state.rag_loading` distinguishes a still-loading system from a permanently unavailable one.
-- Both unavailable cases return HTTP 503.
+- `request.app.state.rag_loading` distinguishes a still-loading system from an unavailable one.
+- Both unavailable cases raise `HTTPException` with status 503, differing only in `detail`.
 
-`get_vector_store` and `get_rag_system` are thin convenience wrappers that return one element of the pair, but note the imports in `vulnerability_analyzer.py` show `VectorStore` does not appear there, meaning the demo flow in this component group does not directly consume vector storage.
+`get_vector_store` and `get_rag_system` return one element of the pair:
 
-For the complete VectorStore/GitHubScraper lifecycle and RAG flow, see [Attack and RAG Data Flow](doc:96e57e48-6d45-4ed4-bc17-ad128378afc4).
+```python
+async def get_vector_store(
+    request: Request,
+    _: None = Depends(require_rag_write_authorization),
+) -> any:
+    """Dependency to get vector store instance for mutating operations."""
+    vector_store, _ = await get_rag_components(request)
+    return vector_store
+
+async def get_rag_system(request: Request) -> any:
+    """Dependency to get RAG system instance."""
+    _, rag_system = await get_rag_components(request)
+    return rag_system
+```
+
+Note that `get_vector_store` also depends on `require_rag_write_authorization`, so any route that injects the vector store inherits the bearer-token rule for mutating methods. `get_rag_system` has no such dependency.
+
+For the RAG flow that uses these components, see [Attack and RAG Data Flow](doc:96e57e48-6d45-4ed4-bc17-ad128378afc4).
 
 ---
 
@@ -512,7 +552,7 @@ response.headers["X-Process-Time"] = str(process_time)
 response.headers["X-Request-ID"] = request_id
 ```
 
-On an exception, `dispatch` logs the error with the same `request_id` and process time, then re-raises so that `ErrorHandlingMiddleware` can handle it:
+On an exception, `dispatch` logs the error with the same `request_id` and process time, then re-raises so the error can be handled further up the stack:
 
 ```python
 except Exception as e:
@@ -531,7 +571,7 @@ if (request.url.path.startswith("/api/") and
     logger.isEnabledFor(logging.DEBUG)):
 ```
 
-It decodes the body, truncates it to 500 characters, and passes it through `clean_text_for_logging` with a 200-character visible maximum before logging.
+It decodes the body, truncates it to 500 characters, and passes it through `clean_text_for_logging` with a 200-character visible maximum before logging. Its docstring warns that the read consumes the request body.
 
 ### `ErrorHandlingMiddleware`
 
@@ -564,11 +604,23 @@ except Exception as exc:
 
 The returned payload includes the exception class name in `type` and the exception message in `detail`. `HTTPException` propagates to FastAPI's own exception handler, which preserves its intended status code and `detail` format.
 
-A matching `global_exception_handler` function produces the same JSON shape, intended for use as an alternative registration point:
+A matching `global_exception_handler` function produces the same JSON shape for registration as a FastAPI exception handler:
 
 ```python
 async def global_exception_handler(request: Request, exc: Exception):
-    ...
+    logger.error(f"🚨 UNHANDLED EXCEPTION: {type(exc).__name__}: {str(exc)}")
+    logger.error(f"🔍 Request: {request.method} {request.url}")
+    logger.error(f"📋 Traceback: {traceback.format_exc()}")
+
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": "Internal server error",
+            "type": type(exc).__name__,
+            "detail": str(exc),
+            "timestamp": create_timestamp()
+        }
+    )
 ```
 
 Figure: Middleware dispatch ordering
@@ -587,7 +639,7 @@ sequenceDiagram
     E-->>L: response
     L->>L: set X-Process-Time and X-Request-ID headers
     L-->>C: response
-    Note over E: For unhandled exception, returns 500 JSON
+    Note over E: Unhandled exception returns 500 JSON
 ```
 
 ### CORS middleware
@@ -629,8 +681,10 @@ _vulnerability_analyzer: Optional[VulnerabilityAnalyzer] = None
 ```python
 async def get_ollama_service() -> OllamaService:
     global _ollama_service
+
     if _ollama_service is None:
         _ollama_service = OllamaService(settings.ollama_host)
+
     return _ollama_service
 ```
 
@@ -641,39 +695,67 @@ async def get_vulnerability_analyzer(
     ollama_service: OllamaService = Depends(get_ollama_service)
 ) -> VulnerabilityAnalyzer:
     global _vulnerability_analyzer
+
     if _vulnerability_analyzer is None:
         _vulnerability_analyzer = VulnerabilityAnalyzer(ollama_service)
+
     return _vulnerability_analyzer
 ```
 
-Any router that injects `VulnerabilityAnalyzer` through `Depends(get_vulnerability_analyzer)` automatically receives the same `OllamaService` instance.
+Any router that injects `VulnerabilityAnalyzer` through `Depends(get_vulnerability_analyzer)` receives the same `OllamaService` instance that the analyzer wraps.
 
 Figure: Dependency injection graph
 ```mermaid
 graph TD
-    A[get_ollama_service] --> B[(module-level _ollama_service)]
+    A[get_ollama_service] --> B["_ollama_service"]
     C[get_vulnerability_analyzer] --> A
-    C --> D[(module-level _vulnerability_analyzer)]
+    C --> D["_vulnerability_analyzer"]
     D --> E[VulnerabilityAnalyzer]
-    E --> F[BaseVulnerabilityDemo subclasses]
+    E --> F[Demo subclasses]
     F --> B
 ```
 
 ### RAG dependencies
 
-The RAG providers follow a different pattern because RAG readiness is app-state-driven:
+The RAG providers follow a different pattern because RAG readiness is app-state-driven. `get_vector_store` and `get_rag_system` both delegate to `get_rag_components`, which returns the pair from `request.app.state` or raises HTTP 503.
+
+### RAG write authorization
+
+`require_rag_write_authorization` guards mutating RAG and vector-store operations using an HTTP bearer scheme:
 
 ```python
-async def get_vector_store(request: Request) -> any:
-    vector_store, _ = await get_rag_components(request)
-    return vector_store
-
-async def get_rag_system(request: Request) -> any:
-    _, rag_system = await get_rag_components(request)
-    return rag_system
+_bearer_scheme = HTTPBearer(auto_error=False)
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 ```
 
-Both delegate to `get_rag_components`, which returns either the pair from `request.app.state` or raises HTTP 503.
+The rule set:
+
+1. Safe methods (`GET`, `HEAD`, `OPTIONS`) return immediately without authentication.
+2. Any other method requires a token. The expected token is resolved in order from `settings.rag_api_key`, `settings.api_key`, the `RAG_API_KEY` environment variable, then the `API_KEY` environment variable.
+3. If no token is configured, the provider raises `HTTPException(status_code=503, detail="RAG write API key is not configured")`.
+4. If no credentials are supplied, it raises `HTTPException(status_code=401, detail="Bearer token required for RAG write operations")`.
+5. If credentials don't match, it raises `HTTPException(status_code=403, detail="Invalid bearer token")`.
+
+The comparison uses `secrets.compare_digest`:
+
+```python
+if not secrets.compare_digest(str(credentials.credentials), str(expected_token)):
+    raise HTTPException(status_code=403, detail="Invalid bearer token")
+```
+
+Figure: RAG write authorization decision flow
+```mermaid
+graph TD
+    A[Requires get_vector_store] --> B{"Method in GET, HEAD, OPTIONS?"}
+    B -- yes --> C[Allow request]
+    B -- no --> D{"Token configured?"}
+    D -- no --> E["503 API key not configured"]
+    D -- yes --> F{"Bearer credentials present?"}
+    F -- no --> G["401 token required"]
+    F -- yes --> H{"compare_digest matches?"}
+    H -- yes --> C
+    H -- no --> I["403 invalid token"]
+```
 
 ### Service cleanup
 
@@ -683,6 +765,7 @@ The shutdown hook releases the cached Ollama service and its aiohttp session:
 async def cleanup_services():
     """Cleanup function to be called on app shutdown."""
     global _ollama_service
+
     if _ollama_service:
         await _ollama_service.close()
         _ollama_service = None
@@ -690,7 +773,7 @@ async def cleanup_services():
     logger.info("✅ Services cleaned up successfully")
 ```
 
-The cleanup path closes the session only through `OllamaService.close`, which is guarded to skip already-closed sessions.
+The cleanup path closes the session through `OllamaService.close`, which skips already-closed sessions. Only the Ollama service is released; `_vulnerability_analyzer` stays bound to the analyzer created earlier.
 
 ---
 
@@ -700,25 +783,28 @@ Routers in this backend consume these components through the dependencies in `de
 
 - Inject `OllamaService` with `Depends(get_ollama_service)` for direct LLM calls.
 - Inject `VulnerabilityAnalyzer` with `Depends(get_vulnerability_analyzer)` for basic and enhanced demo execution.
-- Inject `VectorStore` or `RAGSystem` from app state with `Depends(get_vector_store)` or `Depends(get_rag_system)` for RAG paths.
+- Inject `VectorStore` with `Depends(get_vector_store)` for RAG paths, which also triggers `require_rag_write_authorization` on mutating methods.
+- Inject the RAG system with `Depends(get_rag_system)` for read-oriented RAG paths.
 
-`VulnerabilityAnalyzer` exposes the stable listing/lookup API through `list_available_demos` and `get_demo`, which lets API routes build dynamic vulnerability catalogs from the registered IDs. For a concrete guide to adding a router that consumes these pieces with request and response models, see [How to Add a New API Router and Model](doc:8ce9dddd-bd26-4ff9-b30e-58f8f34873f6). For the full playground interaction surface, see [Vulnerability Demo Playground Internals](doc:0cedf65b-f7fe-42d3-97b5-af4a5935b634).
+`VulnerabilityAnalyzer` exposes the stable listing and lookup API through `list_available_demos` and `get_demo`, which lets API routes build dynamic vulnerability catalogs from the registered IDs. For a concrete guide to adding a router that consumes these pieces with request and response models, see [How to Add a New API Router and Model](doc:8ce9dddd-bd26-4ff9-b30e-58f8f34873f6). For the full playground interaction surface, see [Vulnerability Demo Playground Internals](doc:0cedf65b-f7fe-42d3-97b5-af4a5935b634).
 
 ---
 
 ## Error handling boundaries
 
-The backend divides its error handling into three boundaries with distinct purposes:
+The backend divides its error handling into distinct boundaries:
 
 | Boundary | Code location | Behavior |
 |---|---|---|
-| Ollama failures | `OllamaService._chat` | All Ollama request failures become `OllamaError` with a cause-specific message and pull hint |
+| Ollama chat failures | `OllamaService._chat` | All Ollama request failures become `OllamaError` with a cause-specific message and pull hint for 404 |
 | Model-pull failures | `OllamaService.pull_model` | Logs and returns `False`; never raises |
+| Model inspection failures | `list_models`, `get_model_info`, `test_connection` | Return `{"error": ...}` or a boolean instead of raising |
 | FastAPI unhandled exceptions | `ErrorHandlingMiddleware.dispatch` | Returns JSON 500 with error, type, detail, timestamp |
 | HTTP 4xx/5xx exceptions from routers | `ErrorHandlingMiddleware.dispatch` | Re-raises `HTTPException` for FastAPI's handler |
 | RAG readiness | `get_rag_components` | Raises `HTTPException(503)` when `rag_available` is false, with different detail for loading vs. unavailable |
+| RAG write authorization | `require_rag_write_authorization` | Raises `HTTPException(503/401/403)` you can map to client errors |
 
-Because `LoggingMiddleware` re-raises exceptions after logging them, an unhandled error crosses LoggingMiddleware first and then reaches ErrorHandlingMiddleware. `HTTPException` raised inside a demo, for example from a `ValueError` in `run_demo`, is converted by FastAPI outside ErrorHandlingMiddleware if it is raised before reaching that middleware, but if it originates deeper, the try/except ordering in `ErrorHandlingMiddleware` preserves the original status.
+Because `LoggingMiddleware` re-raises exceptions after logging them, an unhandled error crosses the logging layer first and then reaches `ErrorHandlingMiddleware`, which produces the JSON 500 payload. `HTTPException` raised during dependency resolution (for example by `get_rag_components`) or inside a demo's `ValueError` from `run_demo` passes through `ErrorHandlingMiddleware` untouched and is converted by FastAPI's own handler.
 
 ## Related
 
@@ -726,3 +812,4 @@ Because `LoggingMiddleware` re-raises exceptions after logging them, an unhandle
 - [Attack and RAG Data Flow](doc:96e57e48-6d45-4ed4-bc17-ad128378afc4)
 - [How to Add a New API Router and Model](doc:8ce9dddd-bd26-4ff9-b30e-58f8f34873f6)
 - [Vulnerability Demo Playground Internals](doc:0cedf65b-f7fe-42d3-97b5-af4a5935b634)
+- [Technical Reference](doc:7db8c3d0-2a99-4ed5-856e-131805976325)
