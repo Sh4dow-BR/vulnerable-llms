@@ -122,7 +122,7 @@ logger = logging.getLogger("vulnerable_llms")
 API_KEY = os.getenv("API_KEY")
 if not API_KEY:
     API_KEY = secrets.token_urlsafe(32)
-    logger.warning("No API_KEY environment variable set. Generated temporary API key: %s", API_KEY)
+    logger.warning("No API_KEY environment variable set. Generated temporary API key for this session.")
     logger.warning("Set API_KEY environment variable for persistent API authentication.")
 
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
